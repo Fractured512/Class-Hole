@@ -1,0 +1,10 @@
+This file is a placeholder, not the Windows app.
+
+The real portable build is ~76 MB and is published as a GitHub Release, which is
+why it is not stored in this project.
+
+Download it from the project's Releases page, or rebuild it with:
+
+  bun run dist:win        (on Windows, needs Node/Electron tooling)
+
+The GitHub Actions workflow in .github/workflows/windows.yml also builds it.

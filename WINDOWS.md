@@ -1,0 +1,107 @@
+# Running Class Hole on Windows 10 or 11
+
+Class Hole is a normal web app wrapped in a desktop shell. Pick one of the two routes
+below. Both store the planner in the app's own local storage, so schedules survive
+restarts and nothing is sent to a server.
+
+## Route 1 — Download the desktop app (recommended)
+
+The portable exe is **too large for the published site** (76 MB vs a 20 MB publish
+cap), so it is delivered through **GitHub Releases** instead. Testers open the
+project's **Releases** page, take the newest release, and download
+`ClassHole-Portable.exe`. No installation is required.
+
+The site's gold **Windows app** button points at that release. To wire it up,
+build the site with the release URL:
+
+```sh
+VITE_WINDOWS_DOWNLOAD_URL=https://github.com/<owner>/<repo>/releases/latest/download/ClassHole-Portable.exe \
+  bun run build
+```
+
+Then publish the `dist/` folder. The `/releases/latest/download/<file>` URL always
+serves the newest release, so the site never needs republishing when a new build
+is tagged.
+
+Without that variable the button falls back to `/download/ClassHole-Portable.exe`
+in the workspace, and it only offers a real download when the file is a genuine
+binary (the availability probe requires a size over 5 MB). If the file is missing
+or is the placeholder note left after storage cleanup, the button opens a help
+dialog with the other routes.
+
+1. Download `ClassHole-Portable.exe` from the release and copy it to the Windows PC.
+2. Double-click it. Windows may warn that the app is unsigned — choose
+   **More info → Run anyway**.
+3. The planner opens in its own window. Data is saved on that machine between launches.
+
+Delete the file to remove the app. The shipped build is unsigned, so SmartScreen
+will warn once per machine.
+
+## Build the installer in the cloud
+
+Push a tag to publish a release:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+The workflow builds the NSIS installer and the portable exe, then attaches both to
+a public release. Ordinary pushes still upload the files as run artifacts.
+
+
+1. Put this project on GitHub as a repository.
+2. Open the **Actions** tab and choose **Build Windows app** → **Run workflow**
+   (it also runs on every push to `main`).
+3. When the run finishes, open it and download the **classhole-windows** artifact.
+4. Unzip it. You get two files:
+   - `ClassHole-Setup-<version>.exe` — installer. Creates a Start-menu entry and desktop shortcut.
+   - `ClassHole-Portable.exe` — single file, runs without installing (handy for a USB stick).
+
+Windows may show a SmartScreen warning because the build is not code-signed. Choose
+**More info → Run anyway**. The workflow produces `ClassHole-Setup-<version>.exe` (installer)
+and `ClassHole-Portable.exe` (single file). Code signing needs a paid certificate; it is not required
+for beta testing.
+
+## Route 2 — Install the website as a desktop app
+
+1. Publish the site from the Freecode workspace panel (top right **+** → **Publish**).
+2. Open the published address in **Microsoft Edge** on Windows.
+3. Edge menu (**…**) → **Apps** → **Install this site as an app**.
+4. Tick **Pin to taskbar** / **Create desktop shortcut**.
+
+You get its own window and Start-menu icon without installing anything.
+
+## Where the desktop app keeps your data
+
+The app serves itself on a fixed local address (`http://127.0.0.1:47311/`) so the browser
+storage it uses is the same on every launch. That address is what makes "Saved locally"
+mean saved across restarts. Earlier builds picked a random port each time, which gave
+every launch an empty database — if you used one of those, its data is not recoverable.
+
+Closing the window saves immediately; there is also a **Saved …** button in the header and
+**Ctrl+S** to force a save.
+
+## Moving a schedule between machines
+
+Use **Export → Export JSON (full planner)** on the machine that has the schedule, then
+**Export → Import JSON** on the other machine. The file contains courses, staff,
+periods, settings, the current grid, and saved versions.
+
+## Building it yourself on Windows
+
+Requires [Bun](https://bun.sh) and Node 20+.
+
+```powershell
+bun install
+bun run build
+bun add -d electron@33.2.1 electron-builder@25.1.8
+bunx electron-builder --win nsis portable
+```
+
+The installers land in `release\`.
+
+## Notes for beta testing
+
+- Data lives on the machine you run it on. There is no shared database between users.
+- Saved versions are capped at the 40 most recent snapshots per planner.
+- Print uses the system print dialog; export CSV first if you need a spreadsheet.

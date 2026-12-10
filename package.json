@@ -1,0 +1,75 @@
+{
+  "name": "class-hole-schedule-planner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "tsc -b && vp build && node -e \"require('fs').rmSync('dist/download',{recursive:true,force:true})\"",
+    "lint": "vp lint",
+    "preview": "vp preview",
+    "desktop": "electron .",
+    "dist:win": "bun run build && electron-builder --win nsis portable"
+  },
+  "dependencies": {
+    "lucide-react": "^1.89.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "electron": "33.2.1",
+    "electron-builder": "25.1.8",
+    "typescript": "~7.0.2",
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.6.0",
+    "vite-plus": "1.6.0"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.6.0"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "bun",
+      "version": "1.4.5",
+      "onFail": "download"
+    }
+  },
+  "packageManager": "bun@1.4.5",
+  "main": "electron/main.cjs",
+  "build": {
+    "appId": "com.classhole.scheduler",
+    "productName": "Class Hole Schedule Planner",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json",
+      "!dist/download/**"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "artifactName": "ClassHole-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "ClassHole-Portable.${ext}"
+    }
+  },
+  "description": "Master schedule planner: teachers by period, with course rules, PREP protection, and conflict-free generation.",
+  "author": {
+    "name": "Class Hole"
+  },
+  "license": "UNLICENSED"
+}

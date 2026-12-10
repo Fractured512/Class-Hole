@@ -1,0 +1,76 @@
+name: Build Windows app
+
+# Builds the Windows installer and portable exe.
+#
+# Ordinary pushes upload the exes as run artifacts (under the run's "Artifacts"
+# section). Pushing a tag like v0.1.0 also publishes a public GitHub Release,
+# which is what beta testers download:
+#
+#   git tag v0.1.0
+#   git push origin v0.1.0
+#
+# The site's Windows button uses the stable release URL
+#   https://github.com/<owner>/<repo>/releases/latest/download/ClassHole-Portable.exe
+# so it keeps working for every future release without republishing the site.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the web app
+        run: bun run build
+
+      - name: Package for Windows
+        run: bunx electron-builder --win nsis portable --publish never
+
+      - name: List what was built
+        shell: pwsh
+        run: Get-ChildItem release -Filter *.exe | Select-Object Name, Length
+
+      - name: Upload installers (every run)
+        uses: actions/upload-artifact@v4
+        with:
+          name: classhole-windows
+          if-no-files-found: error
+          path: |
+            release/*.exe
+            release/*.blockmap
+
+      # Tagging is the release step. Testers download from the release page, and
+      # the site's /releases/latest/download/ link resolves here.
+      - name: Publish a GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Class Hole ${{ github.ref_name }}
+          draft: false
+          generate_release_notes: true
+          body: |
+            Windows 10/11 beta build.
+
+            Download `ClassHole-Portable.exe` below and run it — no installation.
+            Windows shows a SmartScreen warning because the build is unsigned:
+            choose **More info → Run anyway**.
+
+            Your planner is saved on that machine between launches.
+          files: |
+            release/ClassHole-Portable*.exe
+            release/ClassHole-Setup-*.exe
