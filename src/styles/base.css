@@ -1175,3 +1175,45 @@ button.course-tag:hover {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Named saves dialog */
+.saves-button {
+  max-width: 220px;
+}
+.saves-button-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 160px;
+}
+.saves-new-row {
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.saves-new-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 180px;
+  flex: 1 1 180px;
+}
+.saves-list li {
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.saves-list li.is-active {
+  outline: 2px solid var(--accent, #2f5d50);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+.saves-row-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.saves-list .wizard-roster-name {
+  flex: 1 1 220px;
+  min-width: 0;
+}

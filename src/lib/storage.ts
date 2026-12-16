@@ -19,11 +19,15 @@ function openDbNamed(name: string): Promise<IDBDatabase> {
       reject(new Error("IndexedDB unavailable"));
       return;
     }
-    const request = indexedDB.open(name, 1);
+    // Version 2 also carries the named-save stores (see library.ts). Both
+    // modules must open at the same version, or IndexedDB throws VersionError
+    // when the second one opens a database that is already newer.
+    const request = indexedDB.open(name, 2);
     request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(STORE)) {
-        request.result.createObjectStore(STORE);
-      }
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+      if (!db.objectStoreNames.contains("saves")) db.createObjectStore("saves");
+      if (!db.objectStoreNames.contains("library")) db.createObjectStore("library");
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("Could not open database"));

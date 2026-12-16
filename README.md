@@ -14,10 +14,19 @@ and one button builds a conflict-free schedule.
   editing one course updates the other side. A pair is enforced at student level: two
   courses may share a column only when a student could still take both in different
   columns. The conflict worksheet also lets you allow two conflicting courses to share
-  a column, and that decision is saved with the planner.
+  a column, and that decision is saved with the planner. The shipped school includes the
+  school's 181 default conflict pairs; toggling a course between fall, spring and year sets
+  the term default, and opposite-term courses never meet at once.
 - **Setup wizard:** on a fresh school, walks through staff, courses, and conflict rules,
-  with a choice to accept the shipped defaults or set each part up by hand. Reopen it
-  later from the Class list, Planner settings, or the grid's Export menu.
+  with a choice to accept the shipped defaults or set each part up by hand. Each card starts
+  from what your planner already has, so finishing never replaces your own staff or course
+  assignments unless you pick that card. Finish closes the wizard and saves. Reopen it later
+  from the Class list, Planner settings, or the grid's Export menu.
+- **Named saves:** keep several planners, each with a name. Create one from the shipped
+  school (a clean reset that leaves your other saves alone), save a copy of the open planner,
+  and open, rename or delete them from the header button or Export ▾ → Named saves. On the
+  Windows desktop app each save is a JSON file in `Documents\Class Hole Saves` with a
+  `library.json` index; in the browser they are kept in this browser on this device.
 - **PREP:** every teacher keeps at least one free column. Lock specific PREP periods
   per teacher, and optionally enforce the per-column PREP range as a hard rule.
 - **Generate:** backtracking search that satisfies every rule, then saves the run. Grade
@@ -26,6 +35,10 @@ and one button builds a conflict-free schedule.
   which grade and period instead of reporting a finished schedule.
 - **Versions:** every generated run is saved automatically. Compare any version with
   the current grid, restore it, rename it, or delete it.
+- **Saving:** edits save automatically to the open planner and its named save. Finishing the
+  setup wizard or saving a course closes the dialog and shows a confirmation. Older saves
+  are upgraded on first open: a planner that never finished setup receives the default
+  conflicts once and reopens the wizard to confirm staff and courses.
 - **Export:** CSV for the office, JSON for backup and for moving a planner between
   machines (there is a matching import).
 
@@ -48,10 +61,24 @@ Windows desktop build: see [WINDOWS.md](WINDOWS.md).
 | `src/lib/solver.ts` | Conflict-free generator |
 | `src/lib/demo.ts` | Demo school and seeded runs |
 | `src/lib/storage.ts` | IndexedDB persistence with localStorage fallback |
-| `src/state/usePlanner.ts` | State, undo, save/restore, generation |
-| `electron/main.cjs` | Desktop shell (serves the built app over localhost) |
+| `src/lib/library.ts` | Named saves: browser IndexedDB backend and desktop bridge |
+| `src/lib/catalog.ts` | Shipped 88-course catalog and upgrade version |
+| `src/lib/default-exclusions.ts` | School conflict list and allowed pairs (181 pairs) |
+| `src/state/usePlanner.ts` | State, undo, save/restore, named-save actions, generation |
+| `src/components/SavesModal.tsx` | Named saves dialog |
+| `electron/main.cjs` | Desktop shell (serves the built app over localhost, named-save IPC) |
+| `electron/library-store.cjs` | Desktop save files (`Documents/Class Hole Saves`) |
 | `.github/workflows/windows.yml` | Builds the Windows installer and portable `.exe` |
 
 ## Data
 
 Everything is stored locally on the machine running the app. Nothing is uploaded.
+
+- **Windows desktop app:** named planners are plain JSON files in
+  `Documents\Class Hole Saves` — one `<name>-<save-id>.json` per save plus `library.json`
+  listing them and which one is open. Copy that folder to back up or move every planner.
+  An older single-planner save is picked up automatically as the first named save.
+- **Web app:** named planners live in this browser's storage on this device; use
+  **Export** to download a planner as a JSON file for backup or another computer.
+
+Current version: **0.1.3** — see the release notes on GitHub for what changed.

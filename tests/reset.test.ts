@@ -15,7 +15,7 @@ import { planStartup, pruneDangling } from "../src/lib/startup";
 describe("defaultCounts", () => {
   test("the shipped school is all defaults", () => {
     const data = createSchoolData();
-    expect(defaultCounts(data)).toEqual({ teachers: 14, courses: CATALOG_SIZE, conflicts: 0 });
+    expect(defaultCounts(data)).toEqual({ teachers: 14, courses: CATALOG_SIZE, conflicts: 181 });
   });
 
   test("a school's own additions are not counted", () => {
@@ -39,7 +39,7 @@ describe("defaultCounts", () => {
         },
       ],
     };
-    expect(defaultCounts(withMine)).toEqual({ teachers: 14, courses: CATALOG_SIZE, conflicts: 0 });
+    expect(defaultCounts(withMine)).toEqual({ teachers: 14, courses: CATALOG_SIZE, conflicts: 181 });
   });
 });
 
@@ -118,28 +118,32 @@ describe("clearDefaultCourses", () => {
 });
 
 describe("clearDefaultConflicts", () => {
-  test("removes only the pairs the app ships", () => {
+  test("removes the shipped pairs and keeps a pair the school added itself", () => {
     const data = createSchoolData();
-    // Put two shipped courses in conflict, then one pair of our own.
-    const [a, b] = data.courses;
-    const withPreset = {
+    // MATH7 and SHOP are not in the shipped list, so the school added this one.
+    const [a, b] = [data.courses.find((course) => course.code === "MATH7")!, data.courses.find((course) => course.code === "SHOP")!];
+    const withOwnPair = {
       ...data,
       courses: data.courses.map((course) => {
-        if (course.id === a.id) return { ...course, conflicts: [b.id] };
-        if (course.id === b.id) return { ...course, conflicts: [a.id] };
+        if (course.id === a.id) return { ...course, conflicts: [...course.conflicts, b.id] };
+        if (course.id === b.id) return { ...course, conflicts: [...course.conflicts, a.id] };
         return course;
       }),
     };
-    const result = clearDefaultConflicts(withPreset);
-    // The shipped matrix uses codes; MATH7 against SHOP is not in it.
-    expect(result.pairs).toBe(0);
+    const result = clearDefaultConflicts(withOwnPair);
+    expect(result.pairs).toBe(181);
     expect(result.data.courses.find((course) => course.id === a.id)?.conflicts).toEqual([b.id]);
+    expect(result.data.courses.find((course) => course.id === b.id)?.conflicts).toEqual([a.id]);
+    // Only the school's own pair is left.
+    const remaining = result.data.courses.reduce((sum, course) => sum + course.conflicts.length, 0);
+    expect(remaining).toBe(2);
   });
 
   test("nothing to clear is reported as nothing", () => {
-    const result = clearDefaultConflicts(createSchoolData());
+    const cleared = clearDefaultConflicts(createSchoolData()).data;
+    expect(cleared.courses).toHaveLength(CATALOG_SIZE);
+    const result = clearDefaultConflicts(cleared);
     expect(result.pairs).toBe(0);
-    expect(result.data.courses).toHaveLength(CATALOG_SIZE);
   });
 });
 

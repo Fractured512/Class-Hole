@@ -46,17 +46,31 @@ freecode reads this file before every change. Add anything it should always reme
   list). `createSchoolData()` in `demo.ts` is the first-run planner: that catalog, the default
   fourteen-teacher roster (`DEFAULT_TEACHERS`/`DEFAULT_STAFFING`) and a frozen timetable
   (`DEFAULT_PLACEMENTS`, regenerate with `bun run scripts/default-grid.ts --write`).
-  The default school ships **no conflict matrix** — the baseline in
-  `default-exclusions.ts` is an optional preset the school applies explicitly. Section counts in
+  The default school ships **with all 181 default conflict pairs applied** (v0.1.3 onward;
+  `createSchoolData()` calls `addConflictPairsData(data, missingDefaultPairs(data))`), and the
+  frozen grid (`DEFAULT_PLACEMENTS`) passes the full audit under them. The baseline in
+  `default-exclusions.ts` / `default-conflicts.ts` is still stored separately from the catalog
+  rows: `createCatalogCourses()` adds no conflicts, the wizard "Accept the default conflict list"
+  applies whatever is missing, and `meta.conflictsCleared` (set by `clearAllConflicts`, reset by
+  `addConflictPairs`) stops the upgrade migration from re-adding pairs a school deliberately
+  cleared. Section counts in
   `DEFAULT_SECTIONS` are the school's charted meetings; a course named under two teachers is
   one course they are both eligible to teach, not two meetings. `createDemoData()` stays as the 36-course example behind "Restore demo school",
   which now confirms because it would overwrite a real catalog. `planner.loadCatalog()` merges
   the catalog into an existing planner by code, so it is idempotent and never overwrites edits.
   Add new departments to both `DEPARTMENTS` and `DEPARTMENT_COLORS` in `types.ts`.
-- Saves carry `meta.catalogVersion`. On load, an untouched 36-course demo save
+- Saves carry `meta.catalogVersion` (currently **4**). On load, an untouched 36-course demo save
   (`isUntouchedDemo`) is replaced by `createSchoolData()`; a save with any added or deleted
   course is kept and gets a one-time notice pointing at "Add the school's course catalog".
   Bump `CATALOG_VERSION` in `catalog.ts` when the shipped list changes.
+- **Upgrade migration (v0.1.3, `decideStartup`):** a save with numeric
+  `catalogVersion < CATALOG_VERSION` that has `!meta.setupComplete && !meta.conflictsCleared`
+  and zero conflict pairs gets `missingDefaultPairs` applied once and returns `firstOpen: true`
+  so the wizard auto-opens to confirm staff/courses/conflicts; the notice lists what was added.
+  Saves with their own conflicts, a cleared list, or finished setup (`setupComplete`) are
+  untouched. `createSchoolData()` now includes the 181 pairs, so shipped-default tests must use
+  it rather than `createDemoData()`; the RESET_GUARD tests still keep reset helpers out of the
+  scheduler imports.
 - Shipped course exclusions: `src/lib/default-exclusions.ts` holds `DEFAULT_EXCLUSION_PAIRS`
   keyed by course code, generated with `bun scripts/apply-exclusions.ts <planner-export.json>`.
   `createCatalogCourses()` applies them symmetrically; `applyDefaultExclusions()` is add-only so
@@ -241,8 +255,8 @@ it in `.build-stamp`. Testers use it to spot a cached tab; a rebuild changes the
 Declared in `src/vite-env.d.ts`.
 
 The override switch in the course editor's conflict list renders on **every** row — disabled
-and grey until the pair is ticked as a conflict. The shipped school has zero conflict pairs,
-so without this a tester would see no switch at all and think the feature was missing.
+and grey until the pair is ticked as a conflict, so a tester on a school with no conflicts (or
+a cleared list) still sees the feature rather than thinking it was missing.
 
 ## Startup: recognising an old save
 
@@ -423,10 +437,10 @@ classes. Stated exactly:
   audit carries only a soft "Grade uncovered" whole-grid note, not a conflict.
 
 **Resolved / still open:** ENG10+HENG910 stays allowed (the school confirmed
-"Keep English 10 + Honors English 9/10 allowed"). The list still ships as a
-preset ("Apply the 181 missing pairs" in Export ▾ → "Check the school's conflict
-list") and `createSchoolData()` does not apply it; the setup wizard offers it as
-an explicit accept/custom choice.
+"Keep English 10 + Honors English 9/10 allowed"). Since v0.1.3 `createSchoolData()` applies
+all 181 pairs (and `DEFAULT_PLACEMENTS` was regenerated to pass the audit under them); the
+preset button "Apply the 181 missing pairs" in Export ▾ → "Check the school's conflict list"
+still fills in a school that cleared or edited its list.
 
 ### Allowed pairs vs overrides (`src/lib/allowed-pairs.ts`)
 
@@ -474,6 +488,16 @@ Class list "Setup wizard" button, Planner settings ("Open setup wizard"), or
 grid Export ▾ → "Setup wizard". `meta.setupComplete` and `meta.allowedPairs` are
 optional fields preserved by storage/normalization.
 
+**Wizard is a setup assistant, not a reset button (decided v0.1.3).** A clean reset is
+"New from shipped school" in Named saves (leaves other saves untouched) plus the
+Clear default staff / courses / conflicts helpers in Planner settings (`FreshStart.tsx`).
+Finish never asks `window.confirm` (blocked in embedded previews looks dead); each card is
+preselected from the planner's actual state on open (`isShippedStaffRoster`,
+`hasShippedCourseAssignments`, conflict presence), so Finish only replaces staff/course
+chart when the user explicitly clicks that card and its warning text already says so.
+`onApplyDefaultStaff` / `onApplyDefaultCourseAssignments` replace saved roster or shipped
+chart (custom courses kept; placements tied to removed staff/courses/sections dropped).
+
 Tests: `bun test` covers `tests/allowed-pairs.test.ts` (allow/remove/reapply,
 shipped correction round-trip, override cleanup) and startup `firstOpen`.
 Live Chromium checks cover the full wizard accept and custom paths, phone
@@ -502,7 +526,79 @@ Grade coverage was only a soft preference and the builder stopped at the first c
 - Random restarts use a 150 ms time slice for the first 8 attempts, then the full remaining budget, so unlucky branching orders do not consume the whole timeout.
 - Solver test fixtures default `settings.grades: []`; tests about coverage set the roster explicitly.
 
+### Saved means closed: no browser confirm in front of a save
+
+Saving must always give visible feedback and close the editor/wizard. `window.confirm` is
+blocked (and silently returns false) in embedded previews and some webviews, so a primary
+action gated on it looks dead and leaves the dialog open. Rules:
+
+- `SetupWizard.finish()` applies what the selected cards say and calls `onFinish(message)`,
+  which closes the wizard, marks setup complete and shows a toast. No `window.confirm`.
+  The cards are preselected from the planner's own state on open (`isShippedStaffRoster`,
+  `hasShippedCourseAssignments`, conflict state), so opening the wizard on a saved school
+  never preselects replacing its staff/courses; replacement is an explicit card click and
+  the card text spells out what will be replaced.
+- `CourseEditor.submit()` calls `onSave(...)` then `onClose()`; the parent (`App.tsx`)
+  shows the toast, including "N existing placements now break a rule" when the audit has
+  issues. Validation errors (blank name/code, duplicate code) still keep the editor open.
+- In-dialog destructive buttons (course delete, named-save delete) use a two-click inline
+  confirm ("Delete" → "Confirm delete"), not `window.confirm`.
+
+### Named saves (v0.1.3, `src/lib/library.ts`)
+
+- Each named planner ("save") is `{ id: "save-xxxxxxxx", name, createdAt, updatedAt, data }`.
+  The single working copy in `storage.ts` (DB `classhole-planner`, store `state`) still holds
+  the open planner; the library sits above it. **Both `storage.ts` and `library.ts` must open
+  IndexedDB at version 2** or the second opener throws `VersionError`.
+- Desktop (Electron): `Documents/Class Hole Saves/` (fallback `userData/saves`) with
+  `library.json` (`{ version: 1, activeId, saves: [{ id, name, file, createdAt, updatedAt }] }`)
+  and one `<slug>-<saveid>.json` per save. Save ids are validated against
+  `/^save-[a-z0-9]{4,24}$/` and file names must be a basename (no path escapes). Writes are
+  temp-file + rename. Renaming keeps the original file name. `electron/library-store.cjs` has
+  no Electron imports and is unit-tested (`tests/library.test.ts`); IPC channels
+  `library:list/read/write/remove/set-active/folder/open-folder` are exposed by
+  `electron/preload.cjs` as `window.classholeFiles`. `contextBridge` + `sandbox: true`.
+- Web: IndexedDB stores `saves` and `library` in the same DB, with `localStorage`
+  (`classhole-library-v1`) as fallback; `savesLocation()` / `openSavesFolder()` are no-ops for
+  files on the web and the SavesModal says the saves live in this browser.
+- `usePlanner.ts` startup goes through a module-level shared `bootPlannerApp()` promise
+  (StrictMode double-mount otherwise creates an orphan save record). If there is no active
+  named save, the old single-planner working copy becomes the first named save (named after
+  `settings.schoolName`), or the shipped school becomes the first save. `?fresh=1` never
+  touches the open named save: it creates a new save from the shipped school.
+- Autosave (`persistNow`) writes both the working copy and the active named save. Switching
+  saves flushes first; the last remaining save cannot be deleted; deleting the active save
+  opens the most recently edited readable remaining save. Delete uses a two-click inline
+  confirm, not `window.confirm`. Header button `.saves-button` shows the active save name and
+  opens `SavesModal` (also Export ▾ → "Named saves…").
+- Named-save helpers to reuse in tests: `cleanSaveName`, `uniqueSaveName` (case-insensitive
+  dedupe with " (2)"), `newSaveId`, `sortSaves`, `saveFileName`, `saveFileSlug`.
+
+### Shipped defaults in the setup wizard (v0.1.3)
+
+`createDefaultTeachers()` is always the shipped 14; the wizard's "Accept the default staff" and
+"Accept the default course assignments" cards read the shipped data (memoized `createSchoolData()`
+/ `createDefaultTeachers()`), never the saved roster. `applyDefaultStaffData` and
+`applyDefaultCourseAssignmentsData` in `demo.ts` do the replacement (custom courses kept, staff
+links and placements tied to removed teachers/courses/sections dropped). `isShippedStaffRoster`
+and `hasShippedCourseAssignments` detect an untouched shipped state. Tests for the helpers live
+in `tests/library.test.ts` ("shipped defaults helpers"). Solver PREP regression: hard PREP range
+`withPrep(2,4)` must solve (`plan()` column-cap prune: `teachersIn(period).size > teachers - prepMin`
+rejected; `valueScore` favours columns under the minimum teaching load).
+
 ### Release state
 
-- Local `package.json` is `0.1.2`; the public repo `Fractured512/Class-Hole` is still at the v0.1.0 release/commit. Tag `v0.1.2` on updated `main` triggers `.github/workflows/windows.yml` to build and attach both exes to a GitHub Release. The site's Windows button already resolves to `https://github.com/Fractured512/Class-Hole/releases/latest/download/ClassHole-Portable.exe`, so publishing `dist/` does not need rebuilding for new releases.
-- This workspace has no git repo or GitHub credentials; publishing and pushing are done by the owner from the workspace panel / GitHub.
+- Local `package.json` and the `vite.config.ts` fallback are `0.1.3`; `CATALOG_VERSION` is 4.
+  Public repo `Fractured512/Class-Hole`: `main` at `434484f` (v0.1.2), release **v0.1.2**
+  published with both exes. Nothing from the v0.1.3 work (shipped defaults + 181 conflicts,
+  hard-PREP fix, named saves, wizard/course-editor close-on-save) has been pushed or published
+  yet. Tag `v0.1.3` on updated `main` triggers `.github/workflows/windows.yml` to build and
+  attach both exes; the site's Windows button resolves to
+  `https://github.com/Fractured512/Class-Hole/releases/latest/download/ClassHole-Portable.exe`,
+  so publishing `dist/` does not need rebuilding for new releases. Always build the site with
+  `VITE_WINDOWS_DOWNLOAD_URL="" bun run build`.
+- This workspace has no git repo or GitHub credentials; publishing and pushing are done by
+  the owner from the workspace panel / GitHub.
+- v0.1.3 test coverage: 178 tests in 7 files (`tests/library.test.ts` is new: save helpers,
+  desktop file library, shipped-defaults helpers, upgrade migration). Saved-grid audit under
+  the 181 conflicts: 0 issues, 42/42 grade coverage (`scripts/default-grid.ts`).

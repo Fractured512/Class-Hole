@@ -3,6 +3,9 @@ import {
   CATALOG_VERSION,
   upgradeCatalogCourses,
 } from "./catalog";
+import { addConflictPairsData, missingDefaultPairs } from "./allowed-pairs";
+import { conflictPairs } from "./conflicts";
+import { CONFIRMED_CONFLICT_PAIRS } from "./default-exclusions";
 import { createSchoolData, isUntouchedDemo } from "./demo";
 import type { PlannerData, Snapshot } from "./types";
 
@@ -142,14 +145,37 @@ function decideStartup(stored: PlannerData | null, forceFresh: boolean): Startup
        * course alone, and record the new version so this runs once.
        */
       const upgraded = upgradeCatalogCourses(stored);
+      let data = upgraded.data;
+      let pairsAdded = 0;
+      const setupPending = !data.meta.setupComplete;
+      // An old planner that never ran the wizard has no conflict matrix at all.
+      // Put the school's shipped list on it once, but never overwrite a school's
+      // own conflicts or an explicit "clear all conflicts".
+      if (
+        setupPending &&
+        !data.meta.conflictsCleared &&
+        conflictPairs(data.courses).length === 0
+      ) {
+        const pairResult = addConflictPairsData(data, missingDefaultPairs(data));
+        data = pairResult.data;
+        pairsAdded = pairResult.added;
+      }
+      const changes: string[] = [];
+      if (upgraded.added.length > 0) {
+        changes.push(`Added ${upgraded.added.map((course) => course.name).join(" and ")} to the catalog.`);
+      }
+      if (pairsAdded > 0) {
+        changes.push(
+          `Applied the school's ${CONFIRMED_CONFLICT_PAIRS.length} default conflict pairs.`,
+        );
+      }
+      if (changes.length > 0) {
+        changes.push("Existing courses and staff were left as they were.");
+      }
       return {
-        data: upgraded.data,
-        notice:
-          upgraded.added.length > 0
-            ? `Added ${upgraded.added.map((course) => course.name).join(" and ")} to the catalog. ` +
-              "Existing courses and rules were left as they were."
-            : null,
-        firstOpen: false,
+        data,
+        notice: changes.length > 0 ? changes.join(" ") : null,
+        firstOpen: setupPending,
       };
     }
     return {

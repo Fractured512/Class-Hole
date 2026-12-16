@@ -1,7 +1,7 @@
 import type { Course, Period, Placement, PlannerData, Snapshot, Teacher } from "./types";
 import { COLOR_KEYS, DEPARTMENT_COLORS, type ColorKey } from "./types";
 import { generateSchedule } from "./solver";
-import { CATALOG_VERSION, createCatalogCourses } from "./catalog";
+import { CATALOG_VERSION, applyDefaultExclusions, createCatalogCourses } from "./catalog";
 
 const TIMES: [string, string][] = [
   ["7:45", "8:30"],
@@ -232,9 +232,135 @@ const DEFAULT_TEACHERS: Teacher[] = [
   { id: "t-sped", name: "SpEd Teacher", department: "Special Education", maxLoad: 6, unavailable: [], prepPins: [] },
 ];
 
+/** A fresh copy of the shipped default staff roster. */
+export function createDefaultTeachers(): Teacher[] {
+  return DEFAULT_TEACHERS.map((teacher) => ({
+    ...teacher,
+    unavailable: [...teacher.unavailable],
+    prepPins: [...teacher.prepPins],
+  }));
+}
+
 /** Ids of the placeholder roster the shipped school opens with. */
 export function shippedTeacherIds(): Set<string> {
   return new Set(DEFAULT_TEACHERS.map((teacher) => teacher.id));
+}
+
+function sameStringSet(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const left = [...a].sort();
+  const right = [...b].sort();
+  return left.every((value, index) => value === right[index]);
+}
+
+/** True when the planner's staff is exactly the shipped placeholder roster. */
+export function isShippedStaffRoster(teachers: Teacher[]): boolean {
+  const expected = createDefaultTeachers();
+  if (teachers.length !== expected.length) return false;
+  const byId = new Map(teachers.map((teacher) => [teacher.id, teacher]));
+  return expected.every((wanted) => {
+    const actual = byId.get(wanted.id);
+    return (
+      actual !== undefined &&
+      actual.name === wanted.name &&
+      actual.department === wanted.department &&
+      actual.maxLoad === wanted.maxLoad &&
+      sameStringSet(actual.unavailable, wanted.unavailable) &&
+      sameStringSet(actual.prepPins, wanted.prepPins)
+    );
+  });
+}
+
+/**
+ * Replace the saved roster with the shipped default staff, without touching
+ * conflicts or the school's settings. Course eligibility keeps only teachers
+ * that still exist, and classes tied to removed staff are dropped rather than
+ * left pointing at ghosts.
+ */
+export function applyDefaultStaffData(data: PlannerData): PlannerData {
+  const teachers = createDefaultTeachers();
+  const rosterIds = new Set(teachers.map((teacher) => teacher.id));
+  const courses = data.courses.map((course) => ({
+    ...course,
+    staff: course.staff.filter((id) => rosterIds.has(id)),
+  }));
+  const byCourse = new Map(courses.map((course) => [course.id, course]));
+  const valid = (placement: Placement) => {
+    const course = byCourse.get(placement.courseId);
+    return Boolean(
+      course &&
+        rosterIds.has(placement.teacherId) &&
+        course.staff.includes(placement.teacherId),
+    );
+  };
+  return {
+    ...data,
+    teachers,
+    courses,
+    placements: data.placements.filter(valid),
+    snapshots: data.snapshots.map((snapshot) => ({
+      ...snapshot,
+      placements: snapshot.placements.filter(valid),
+    })),
+    meta: { ...data.meta, updatedAt: new Date().toISOString() },
+  };
+}
+
+/** True when catalog courses carry the shipped staff chart and meeting counts. */
+export function hasShippedCourseAssignments(data: PlannerData): boolean {
+  const byCode = new Map(data.courses.map((course) => [course.code.trim().toUpperCase(), course]));
+  const periodIds = data.settings.periods.filter((period) => period.enabled).map((period) => period.id);
+  return createCatalogCourses(periodIds).every((shipped) => {
+    const code = shipped.code.trim().toUpperCase();
+    const actual = byCode.get(code);
+    if (!actual) return false;
+    const expectedStaff = DEFAULT_STAFFING[code] ?? [];
+    return (
+      sameStringSet(actual.staff, expectedStaff) &&
+      actual.sections === defaultSections(code, expectedStaff)
+    );
+  });
+}
+
+/**
+ * Put the shipped course chart back on the catalog courses: each course gets
+ * the school's teachers and meeting count. Custom courses stay, but any staff
+ * id that is not on the roster is removed, along with classes that no longer
+ * match the course's staff or meeting count.
+ */
+export function applyDefaultCourseAssignmentsData(data: PlannerData): PlannerData {
+  const rosterIds = new Set(data.teachers.map((teacher) => teacher.id));
+  const courses = data.courses.map((course) => {
+    const code = course.code.trim().toUpperCase();
+    const shippedStaff = DEFAULT_STAFFING[code];
+    if (!shippedStaff) {
+      return { ...course, staff: course.staff.filter((id) => rosterIds.has(id)) };
+    }
+    const staff = shippedStaff.filter((id) => rosterIds.has(id));
+    return { ...course, staff, sections: defaultSections(code, staff) };
+  });
+  const byCourse = new Map(courses.map((course) => [course.id, course]));
+  const valid = (placement: Placement) => {
+    const course = byCourse.get(placement.courseId);
+    return Boolean(
+      course &&
+        rosterIds.has(placement.teacherId) &&
+        course.sections > 0 &&
+        course.staff.includes(placement.teacherId) &&
+        placement.section >= 1 &&
+        placement.section <= course.sections,
+    );
+  };
+  return {
+    ...data,
+    courses,
+    placements: data.placements.filter(valid),
+    snapshots: data.snapshots.map((snapshot) => ({
+      ...snapshot,
+      placements: snapshot.placements.filter(valid),
+    })),
+    meta: { ...data.meta, updatedAt: new Date().toISOString() },
+  };
 }
 
 /**
@@ -343,82 +469,82 @@ const DEFAULT_SECTIONS: Record<string, number> = {
  * `bun run scripts/default-grid.ts` after changing the roster or staffing.
  */
 const DEFAULT_PLACEMENTS: Array<Omit<Placement, "id">> = [
-  { courseId: "c-hslead", teacherId: "t-ag", periodId: "p0", section: 1 },
-  { courseId: "c-arts", teacherId: "t-art", periodId: "p0", section: 1 },
-  { courseId: "c-eng7", teacherId: "t-english2", periodId: "p0", section: 1 },
-  { courseId: "c-ushist", teacherId: "t-history", periodId: "p0", section: 1 },
+  { courseId: "c-agsci1", teacherId: "t-ag", periodId: "p0", section: 1 },
+  { courseId: "c-earth", teacherId: "t-art", periodId: "p0", section: 1 },
+  { courseId: "c-driver", teacherId: "t-english", periodId: "p0", section: 1 },
+  { courseId: "c-sem", teacherId: "t-english2", periodId: "p0", section: 1 },
+  { courseId: "c-istest", teacherId: "t-history", periodId: "p0", section: 1 },
   { courseId: "c-hseldl", teacherId: "t-jhhistory", periodId: "p0", section: 1 },
-  { courseId: "c-beyond", teacherId: "t-jhmath", periodId: "p0", section: 1 },
-  { courseId: "c-geom", teacherId: "t-math", periodId: "p0", section: 1 },
-  { courseId: "c-alg2", teacherId: "t-math2", periodId: "p0", section: 1 },
+  { courseId: "c-msup7", teacherId: "t-jhmath", periodId: "p0", section: 1 },
+  { courseId: "c-msup8", teacherId: "t-math2", periodId: "p0", section: 1 },
   { courseId: "c-pe", teacherId: "t-pe", periodId: "p0", section: 1 },
-  { courseId: "c-sci8", teacherId: "t-science", periodId: "p0", section: 1 },
-  { courseId: "c-span1", teacherId: "t-spanish", periodId: "p0", section: 1 },
-  { courseId: "c-advag", teacherId: "t-ag", periodId: "p1", section: 1 },
-  { courseId: "c-ceram", teacherId: "t-art", periodId: "p1", section: 1 },
-  { courseId: "c-eng11", teacherId: "t-english", periodId: "p1", section: 1 },
-  { courseId: "c-engl1000", teacherId: "t-english2", periodId: "p1", section: 1 },
-  { courseId: "c-whist", teacherId: "t-history", periodId: "p1", section: 1 },
+  { courseId: "c-hsskill", teacherId: "t-sped", periodId: "p0", section: 1 },
+  { courseId: "c-sci7", teacherId: "t-art", periodId: "p1", section: 1 },
+  { courseId: "c-eng12", teacherId: "t-english", periodId: "p1", section: 1 },
+  { courseId: "c-eng8", teacherId: "t-english2", periodId: "p1", section: 1 },
+  { courseId: "c-eldde", teacherId: "t-history", periodId: "p1", section: 1 },
   { courseId: "c-jheldl", teacherId: "t-jhhistory", periodId: "p1", section: 1 },
-  { courseId: "c-algsup", teacherId: "t-math2", periodId: "p1", section: 1 },
-  { courseId: "c-adtosa", teacherId: "t-pe", periodId: "p1", section: 1 },
-  { courseId: "c-wleco", teacherId: "t-science", periodId: "p1", section: 1 },
-  { courseId: "c-shop", teacherId: "t-shop", periodId: "p1", section: 1 },
-  { courseId: "c-hseng", teacherId: "t-sped", periodId: "p1", section: 1 },
-  { courseId: "c-jhlead", teacherId: "t-ag", periodId: "p2", section: 1 },
-  { courseId: "c-sci7", teacherId: "t-art", periodId: "p2", section: 1 },
-  { courseId: "c-ccs100", teacherId: "t-english", periodId: "p2", section: 1 },
-  { courseId: "c-driver", teacherId: "t-english", periodId: "p2", section: 1 },
-  { courseId: "c-istest", teacherId: "t-history", periodId: "p2", section: 1 },
-  { courseId: "c-ethnic", teacherId: "t-jhhistory", periodId: "p2", section: 1 },
-  { courseId: "c-geom", teacherId: "t-math", periodId: "p2", section: 2 },
-  { courseId: "c-health", teacherId: "t-science", periodId: "p2", section: 1 },
-  { courseId: "c-wood", teacherId: "t-shop", periodId: "p2", section: 1 },
-  { courseId: "c-gvfin", teacherId: "t-sped", periodId: "p2", section: 1 },
-  { courseId: "c-earth", teacherId: "t-art", periodId: "p3", section: 1 },
-  { courseId: "c-eng12", teacherId: "t-english", periodId: "p3", section: 1 },
-  { courseId: "c-engl85", teacherId: "t-english2", periodId: "p3", section: 1 },
-  { courseId: "c-dean", teacherId: "t-history", periodId: "p3", section: 1 },
-  { courseId: "c-math8", teacherId: "t-jhmath", periodId: "p3", section: 1 },
-  { courseId: "c-alg1", teacherId: "t-math2", periodId: "p3", section: 1 },
-  { courseId: "c-pe", teacherId: "t-pe", periodId: "p3", section: 2 },
+  { courseId: "c-hsmath", teacherId: "t-jhmath", periodId: "p1", section: 1 },
+  { courseId: "c-geosup", teacherId: "t-math", periodId: "p1", section: 1 },
+  { courseId: "c-alg1", teacherId: "t-math2", periodId: "p1", section: 1 },
+  { courseId: "c-wood", teacherId: "t-shop", periodId: "p1", section: 1 },
+  { courseId: "c-spannat", teacherId: "t-spanish", periodId: "p1", section: 1 },
+  { courseId: "c-iep", teacherId: "t-sped", periodId: "p1", section: 1 },
+  { courseId: "c-advag", teacherId: "t-ag", periodId: "p2", section: 1 },
+  { courseId: "c-ceram", teacherId: "t-art", periodId: "p2", section: 1 },
+  { courseId: "c-eng9", teacherId: "t-english", periodId: "p2", section: 1 },
+  { courseId: "c-wlab", teacherId: "t-english2", periodId: "p2", section: 1 },
+  { courseId: "c-whist", teacherId: "t-history", periodId: "p2", section: 1 },
+  { courseId: "c-hist7", teacherId: "t-jhhistory", periodId: "p2", section: 1 },
+  { courseId: "c-math8", teacherId: "t-jhmath", periodId: "p2", section: 1 },
+  { courseId: "c-alg2", teacherId: "t-math2", periodId: "p2", section: 1 },
+  { courseId: "c-pe", teacherId: "t-pe", periodId: "p2", section: 2 },
+  { courseId: "c-wleco", teacherId: "t-science", periodId: "p2", section: 1 },
+  { courseId: "c-wood", teacherId: "t-shop", periodId: "p2", section: 2 },
+  { courseId: "c-agchem", teacherId: "t-ag", periodId: "p3", section: 1 },
+  { courseId: "c-arts", teacherId: "t-art", periodId: "p3", section: 1 },
+  { courseId: "c-gvfin", teacherId: "t-history", periodId: "p3", section: 1 },
+  { courseId: "c-hist8", teacherId: "t-jhhistory", periodId: "p3", section: 1 },
+  { courseId: "c-geosup", teacherId: "t-math", periodId: "p3", section: 2 },
+  { courseId: "c-jhpe", teacherId: "t-pe", periodId: "p3", section: 1 },
   { courseId: "c-chem", teacherId: "t-science", periodId: "p3", section: 1 },
-  { courseId: "c-jhdes", teacherId: "t-shop", periodId: "p3", section: 1 },
+  { courseId: "c-wood", teacherId: "t-shop", periodId: "p3", section: 3 },
   { courseId: "c-span2", teacherId: "t-spanish", periodId: "p3", section: 1 },
-  { courseId: "c-jhskill", teacherId: "t-sped", periodId: "p3", section: 1 },
-  { courseId: "c-agchem", teacherId: "t-ag", periodId: "p4", section: 1 },
-  { courseId: "c-eng9", teacherId: "t-english", periodId: "p4", section: 1 },
-  { courseId: "c-eng8", teacherId: "t-english2", periodId: "p4", section: 1 },
-  { courseId: "c-hist7", teacherId: "t-jhhistory", periodId: "p4", section: 1 },
-  { courseId: "c-msup7", teacherId: "t-jhmath", periodId: "p4", section: 1 },
+  { courseId: "c-prealg", teacherId: "t-sped", periodId: "p3", section: 1 },
+  { courseId: "c-jhlead", teacherId: "t-ag", periodId: "p4", section: 1 },
+  { courseId: "c-eng10", teacherId: "t-english", periodId: "p4", section: 1 },
+  { courseId: "c-ushist", teacherId: "t-history", periodId: "p4", section: 1 },
+  { courseId: "c-math7", teacherId: "t-jhmath", periodId: "p4", section: 1 },
   { courseId: "c-stats", teacherId: "t-math", periodId: "p4", section: 1 },
-  { courseId: "c-hsmath", teacherId: "t-math2", periodId: "p4", section: 1 },
-  { courseId: "c-jhpe", teacherId: "t-pe", periodId: "p4", section: 1 },
-  { courseId: "c-wood", teacherId: "t-shop", periodId: "p4", section: 2 },
-  { courseId: "c-spannat", teacherId: "t-spanish", periodId: "p4", section: 1 },
-  { courseId: "c-prealg", teacherId: "t-sped", periodId: "p4", section: 1 },
-  { courseId: "c-agbio", teacherId: "t-ag", periodId: "p5", section: 1 },
+  { courseId: "c-algsup", teacherId: "t-math2", periodId: "p4", section: 1 },
+  { courseId: "c-jhpe", teacherId: "t-pe", periodId: "p4", section: 2 },
+  { courseId: "c-sci8", teacherId: "t-science", periodId: "p4", section: 1 },
+  { courseId: "c-wood", teacherId: "t-shop", periodId: "p4", section: 4 },
+  { courseId: "c-span1", teacherId: "t-spanish", periodId: "p4", section: 1 },
+  { courseId: "c-hseng", teacherId: "t-sped", periodId: "p4", section: 1 },
+  { courseId: "c-hslead", teacherId: "t-ag", periodId: "p5", section: 1 },
   { courseId: "c-arts", teacherId: "t-art", periodId: "p5", section: 2 },
-  { courseId: "c-sem", teacherId: "t-english2", periodId: "p5", section: 1 },
-  { courseId: "c-jheldh", teacherId: "t-jhhistory", periodId: "p5", section: 1 },
-  { courseId: "c-hseldh", teacherId: "t-jhmath", periodId: "p5", section: 1 },
-  { courseId: "c-geosup", teacherId: "t-math", periodId: "p5", section: 1 },
-  { courseId: "c-msup8", teacherId: "t-math2", periodId: "p5", section: 1 },
+  { courseId: "c-eng11", teacherId: "t-english", periodId: "p5", section: 1 },
+  { courseId: "c-eng7", teacherId: "t-english2", periodId: "p5", section: 1 },
+  { courseId: "c-dean", teacherId: "t-history", periodId: "p5", section: 1 },
+  { courseId: "c-ethnic", teacherId: "t-jhhistory", periodId: "p5", section: 1 },
+  { courseId: "c-beyond", teacherId: "t-jhmath", periodId: "p5", section: 1 },
+  { courseId: "c-geom", teacherId: "t-math", periodId: "p5", section: 1 },
   { courseId: "c-pe", teacherId: "t-pe", periodId: "p5", section: 3 },
-  { courseId: "c-wood", teacherId: "t-shop", periodId: "p5", section: 3 },
-  { courseId: "c-iep", teacherId: "t-sped", periodId: "p5", section: 1 },
-  { courseId: "c-agsci1", teacherId: "t-ag", periodId: "p6", section: 1 },
+  { courseId: "c-bio", teacherId: "t-science", periodId: "p5", section: 1 },
+  { courseId: "c-shop", teacherId: "t-shop", periodId: "p5", section: 1 },
+  { courseId: "c-jhskill", teacherId: "t-sped", periodId: "p5", section: 1 },
+  { courseId: "c-agbio", teacherId: "t-ag", periodId: "p6", section: 1 },
   { courseId: "c-arts", teacherId: "t-art", periodId: "p6", section: 3 },
-  { courseId: "c-eng10", teacherId: "t-english", periodId: "p6", section: 1 },
-  { courseId: "c-wlab", teacherId: "t-english2", periodId: "p6", section: 1 },
-  { courseId: "c-eldde", teacherId: "t-history", periodId: "p6", section: 1 },
-  { courseId: "c-hist8", teacherId: "t-jhhistory", periodId: "p6", section: 1 },
-  { courseId: "c-math7", teacherId: "t-jhmath", periodId: "p6", section: 1 },
-  { courseId: "c-geosup", teacherId: "t-math", periodId: "p6", section: 2 },
-  { courseId: "c-jhpe", teacherId: "t-pe", periodId: "p6", section: 2 },
-  { courseId: "c-bio", teacherId: "t-science", periodId: "p6", section: 1 },
-  { courseId: "c-wood", teacherId: "t-shop", periodId: "p6", section: 4 },
-  { courseId: "c-hsskill", teacherId: "t-sped", periodId: "p6", section: 1 },
+  { courseId: "c-ccs100", teacherId: "t-english", periodId: "p6", section: 1 },
+  { courseId: "c-engl1000", teacherId: "t-english2", periodId: "p6", section: 1 },
+  { courseId: "c-engl85", teacherId: "t-english2", periodId: "p6", section: 1 },
+  { courseId: "c-jheldh", teacherId: "t-jhhistory", periodId: "p6", section: 1 },
+  { courseId: "c-hseldh", teacherId: "t-jhmath", periodId: "p6", section: 1 },
+  { courseId: "c-geom", teacherId: "t-math", periodId: "p6", section: 2 },
+  { courseId: "c-adtosa", teacherId: "t-pe", periodId: "p6", section: 1 },
+  { courseId: "c-health", teacherId: "t-science", periodId: "p6", section: 1 },
+  { courseId: "c-jhdes", teacherId: "t-shop", periodId: "p6", section: 1 },
 ];
 
 function defaultPlacements(periodIds: string[]): Placement[] {
@@ -448,7 +574,7 @@ function defaultSections(code: string, staff: string[]): number {
  */
 export function createSchoolData(): PlannerData {
   const periodIds = periods.filter((period) => period.enabled).map((period) => period.id);
-  return {
+  const school: PlannerData = {
     version: 2,
     settings: {
       schoolName: "Ridgeview School",
@@ -462,7 +588,7 @@ export function createSchoolData(): PlannerData {
       enrollment: {},
       showEnrollmentTotals: false,
     },
-    teachers: DEFAULT_TEACHERS.map((teacher) => ({ ...teacher })),
+    teachers: createDefaultTeachers(),
     courses: createCatalogCourses(periodIds).map((course) => {
       const staff = DEFAULT_STAFFING[course.code] ?? [];
       return {
@@ -478,6 +604,9 @@ export function createSchoolData(): PlannerData {
     snapshots: [],
     meta: { updatedAt: new Date().toISOString(), nextRun: 1, catalogVersion: CATALOG_VERSION },
   };
+  const courses = school.courses;
+  applyDefaultExclusions(courses);
+  return school;
 }
 
 /** Course ids of the 36-course demo, used to recognise an untouched old save. */

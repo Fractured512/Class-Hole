@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Trash2 } from "lucide-react";
 import type { Issue } from "../lib/rules";
+import { Trash2 } from "lucide-react";
 import type { Course, PlannerData } from "../lib/types";
 import { formatTime, timeRange } from "../lib/time";
 import {
@@ -57,7 +57,6 @@ export function CourseEditor({
   const [draft, setDraft] = useState<Course>(() => blankCourse(data));
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [result, setResult] = useState<Issue[] | null>(null);
 
   const sessionKey = `${open}:${course?.id ?? "new"}`;
   const lastSession = useRef("");
@@ -68,7 +67,6 @@ export function CourseEditor({
     setDraft(course ? { ...course } : blankCourse(data));
     setError(null);
     setConfirmDelete(false);
-    setResult(null);
   }, [open, sessionKey, course, data]);
 
   const toggle = (
@@ -103,12 +101,14 @@ export function CourseEditor({
       return;
     }
     setError(null);
-    const issues = onSave({
+    onSave({
       ...draft,
       code: draft.code.trim().toUpperCase(),
       name: draft.name.trim(),
     });
-    setResult(issues);
+    // The save is committed: close, so the editor never lingers looking like
+    // the edit was not kept. Any audit warning is shown as a toast by the parent.
+    onClose();
   };
 
   return (
@@ -438,19 +438,6 @@ export function CourseEditor({
         </div>
       </div>
       {error ? <div className="form-error">{error}</div> : null}
-      {result && result.length > 0 ? (
-        <div className="notice danger">
-          <div>
-            <strong>
-              {result.length} existing placement{result.length === 1 ? " now breaks" : "s now break"} a rule.
-            </strong>{" "}
-            {result[0].title}. Open “Conflict review” on the grid to see every break.
-          </div>
-        </div>
-      ) : null}
-      {result && result.length === 0 ? (
-        <div className="notice">Saved. The grid is still conflict-free.</div>
-      ) : null}
     </Modal>
   );
 }

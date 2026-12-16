@@ -21,13 +21,17 @@ function courseByCode(data: PlannerData, code: string) {
 }
 
 describe("allowed pairs on the conflict list", () => {
-  test("the shipped list starts with 181 missing pairs and applying it leaves none", () => {
+  test("the shipped school starts with the 181 pairs and applying them again leaves none missing", () => {
     const school = createSchoolData();
-    expect(missingDefaultPairs(school)).toHaveLength(181);
+    expect(missingDefaultPairs(school)).toHaveLength(0);
+    expect(conflictPairs(school.courses)).toHaveLength(181);
     expect(CONFIRMED_CONFLICT_PAIRS).toHaveLength(181);
     const applied = withDefaultConflicts(school);
     expect(conflictPairs(applied.courses)).toHaveLength(181);
     expect(missingDefaultPairs(applied)).toHaveLength(0);
+    // A planner whose conflicts were cleared does start with them missing.
+    const cleared = { ...school, courses: school.courses.map((course) => ({ ...course, conflicts: [] })) };
+    expect(missingDefaultPairs(cleared)).toHaveLength(181);
     // Every shipped correction is visible while it is in place.
     const entries = allowedPairEntries(applied);
     expect(entries.length).toBeGreaterThan(0);
@@ -70,7 +74,8 @@ describe("allowed pairs on the conflict list", () => {
   });
 
   test("allowing a pair before the list is applied keeps it out of the missing pairs", () => {
-    const school = createSchoolData();
+    const base = createSchoolData();
+    const school = { ...base, courses: base.courses.map((course) => ({ ...course, conflicts: [] })) };
     const eng9 = courseByCode(school, "ENG9");
     const span1 = courseByCode(school, "SPAN1");
     const withAllowance = addAllowedPairData(school, eng9.id, span1.id);

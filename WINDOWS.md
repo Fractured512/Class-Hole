@@ -84,6 +84,32 @@ every launch an empty database — if you used one of those, its data is not rec
 Closing the window saves immediately; there is also a **Saved …** button in the header and
 **Ctrl+S** to force a save.
 
+### Named saves folder (v0.1.3)
+
+Named planners are stored as files in **`Documents\Class Hole Saves`**:
+
+```
+Documents\Class Hole Saves\
+  library.json                          list of saves + which one is open
+  ridgeview-school-save-ab12cd34.json   one complete planner per save
+```
+
+- The **Named saves** dialog (header button showing the open planner's name, or
+  **Export ▾ → Named saves…**) lists the saves, shows the folder path, and has an
+  **Open saves folder** button. **New from shipped school** starts a clean planner with the
+  shipped staff, catalog, conflict list and built-in timetable without touching your other
+  saves; **Save a copy of this planner** duplicates the open planner.
+- Renaming a save changes the name shown in the app and the copy inside its file, but keeps the
+  original file name so the folder index stays valid.
+- If Documents is not available on a managed profile, saves fall back to the app's own data
+  folder (`%APPDATA%\class-hole-schedule-planner\saves`).
+- Back up or move every planner by copying the whole `Class Hole Saves` folder. Each save
+  file is plain JSON; `library.json` can be read by any text editor.
+- Upgrading from v0.1.2 or earlier: your earlier single planner opens as the first named save
+  (named after your school), so no work is lost. A planner that never finished the setup
+  wizard receives the school's 181 default conflicts and the wizard opens so you can confirm
+  staff and courses.
+
 ## Moving a schedule between machines
 
 Use **Export → Export JSON (full planner)** on the machine that has the schedule, then
@@ -106,5 +132,10 @@ The installers land in `release\`.
 ## Notes for beta testing
 
 - Data lives on the machine you run it on. There is no shared database between users.
+- Named planners are JSON files in `Documents\Class Hole Saves`; the browser build keeps
+  them in this browser on this device instead.
 - Saved versions are capped at the 40 most recent snapshots per planner.
 - Print uses the system print dialog; export CSV first if you need a spreadsheet.
+- Saving a course or finishing the setup wizard closes the dialog and shows a confirmation;
+  the setup wizard only replaces your staff or course assignments when you select that card.
+- Current version: **0.1.3** (the shipped exe is built from tag `v0.1.3` on GitHub).

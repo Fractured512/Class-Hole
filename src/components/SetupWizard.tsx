@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -11,6 +11,12 @@ import {
   Users,
 } from "lucide-react";
 import { CONFIRMED_CONFLICT_PAIRS } from "../lib/default-exclusions";
+import {
+  createDefaultTeachers,
+  createSchoolData,
+  hasShippedCourseAssignments,
+  isShippedStaffRoster,
+} from "../lib/demo";
 import { conflictPairs } from "../lib/conflicts";
 import { allowedPairEntries, missingDefaultPairs } from "../lib/allowed-pairs";
 import type { Course, PlannerData, Teacher } from "../lib/types";
@@ -46,7 +52,9 @@ export function SetupWizard({
   onEditTeacher,
   onAddTeacher,
   onClearDefaultStaff,
+  onApplyDefaultStaff,
   onEditCourse,
+  onApplyDefaultCourseAssignments,
   onAddPairs,
   onClearAllConflicts,
   onAllowPair,
@@ -56,11 +64,13 @@ export function SetupWizard({
   data: PlannerData;
   shippedTeacherCount: number;
   onClose: () => void;
-  onFinish: () => void;
+  onFinish: (message?: string) => void;
   onEditTeacher: (teacher: Teacher) => void;
   onAddTeacher: () => void;
   onClearDefaultStaff: () => void;
+  onApplyDefaultStaff: () => void;
   onEditCourse: (course: Course) => void;
+  onApplyDefaultCourseAssignments: () => void;
   onAddPairs: (pairs: [string, string][]) => number;
   onClearAllConflicts: () => void;
   onAllowPair: (courseIdA: string, courseIdB: string) => void;
@@ -73,27 +83,49 @@ export function SetupWizard({
   const [query, setQuery] = useState("");
   const [showAllCourses, setShowAllCourses] = useState(false);
 
-  // Every fresh opening starts from the first step.
+  const dataRef = useRef(data);
+  dataRef.current = data;
+
+  /*
+   * Every fresh opening starts from the first step, with the cards preselected
+   * to match what this planner already has. Opening the wizard on a school with
+   * its own staff or staffing must never preselect "replace it with the shipped
+   * defaults": replacing is something the user picks, not the starting state.
+   */
   useEffect(() => {
     if (!open) return;
+    const current = dataRef.current;
+    const hasOwnConflicts = conflictPairs(current.courses).length > 0;
+    const conflictsNeedDecision =
+      missingDefaultPairs(current).length > 0 &&
+      (Boolean(current.meta.conflictsCleared) || hasOwnConflicts);
     setStep(0);
-    setStaffMode("accept");
-    setCourseMode("accept");
-    setConflictMode("accept");
+    setStaffMode(isShippedStaffRoster(current.teachers) ? "accept" : "custom");
+    setCourseMode(hasShippedCourseAssignments(current) ? "accept" : "custom");
+    setConflictMode(conflictsNeedDecision ? "custom" : "accept");
     setQuery("");
     setShowAllCourses(false);
   }, [open]);
 
+  const shippedTeachers = useMemo(() => createDefaultTeachers(), []);
+  const shippedSchool = useMemo(() => createSchoolData(), []);
+  const staffIsShipped = useMemo(() => isShippedStaffRoster(data.teachers), [data.teachers]);
+  const coursesAreShipped = useMemo(() => hasShippedCourseAssignments(data), [data]);
+  const willUseShippedStaff = staffMode === "accept" || staffIsShipped;
+  const shippedRunning = useMemo(
+    () => shippedSchool.courses.filter((course) => Math.max(0, Math.floor(course.sections)) > 0),
+    [shippedSchool.courses],
+  );
+  const shippedMeetings = useMemo(
+    () => shippedRunning.reduce((sum, course) => sum + Math.max(0, Math.floor(course.sections)), 0),
+    [shippedRunning],
+  );
   const runningCourses = useMemo(
     () => data.courses.filter((course) => Math.max(0, Math.floor(course.sections)) > 0),
     [data.courses],
   );
   const unassigned = useMemo(
     () => runningCourses.filter((course) => course.staff.length === 0),
-    [runningCourses],
-  );
-  const totalMeetings = useMemo(
-    () => runningCourses.reduce((sum, course) => sum + Math.max(0, Math.floor(course.sections)), 0),
     [runningCourses],
   );
   const conflictCount = useMemo(() => conflictPairs(data.courses).length, [data.courses]);
@@ -119,9 +151,31 @@ export function SetupWizard({
         ? "Set up courses and teaching assignments"
         : "Set up the conflict rules";
 
+  /**
+   * Apply what the cards say and close. No modal confirm sits in front of this:
+   * the cards themselves spell out any replacement (and are only preselected
+   * when they match the planner), and a blocked or dismissed browser dialog
+   * used to leave the wizard open so the finish looked lost.
+   */
   const finish = () => {
-    if (conflictMode === "accept" && missing.length > 0) onAddPairs(missing);
-    onFinish();
+    const replaceStaff = staffMode === "accept" && !staffIsShipped;
+    const resetCourses =
+      courseMode === "accept" && willUseShippedStaff && !coursesAreShipped;
+    const addPairs = conflictMode === "accept" ? missing.length : 0;
+    const changes: string[] = [];
+    if (replaceStaff) {
+      onApplyDefaultStaff();
+      if (data.teachers.length > 0) changes.push(`staff reset to the ${shippedTeachers.length} shipped teachers`);
+    }
+    if (resetCourses) {
+      onApplyDefaultCourseAssignments();
+      changes.push("course assignments reset to the shipped chart");
+    }
+    if (addPairs > 0) {
+      onAddPairs(missing);
+      changes.push(`${addPairs} default conflict pair${addPairs === 1 ? "" : "s"} applied`);
+    }
+    onFinish(changes.length > 0 ? `Setup finished: ${changes.join(", ")}.` : "Setup finished. Your planner is saved.");
   };
 
   return (
@@ -133,7 +187,7 @@ export function SetupWizard({
       title={stepTitle}
       footer={
         <>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => onClose()}>
             Skip setup
           </button>
           <span className="spacer" />
@@ -210,19 +264,24 @@ export function SetupWizard({
               <span className="choice-body">
                 <strong>Accept the default staff</strong>
                 <small>
-                  {data.teachers.length} teacher{data.teachers.length === 1 ? "" : "s"} on this planner. Names are
-                  placeholders you can edit on the Staff tab.
+                  {shippedTeachers.length} placeholder teachers shipped with Class Hole.{" "}
+                  {staffIsShipped
+                    ? "Already in place on this planner."
+                    : data.teachers.length === 0
+                      ? "Your planner has no staff yet."
+                      : `Your saved roster has ${data.teachers.length} teacher${data.teachers.length === 1 ? "" : "s"}; finishing replaces it with this shipped list.`}
                 </small>
+                {!staffIsShipped && data.teachers.length > 0 ? (
+                  <span className="choice-warn">
+                    Your saved teacher names, assignments and classes tied to them will be replaced. Custom courses stay.
+                  </span>
+                ) : null}
                 <span className="wizard-chips">
-                  {data.teachers.slice(0, 16).map((teacher) => (
+                  {shippedTeachers.map((teacher) => (
                     <span className="wizard-chip" key={teacher.id}>
                       {teacher.name}
                     </span>
                   ))}
-                  {data.teachers.length > 16 ? (
-                    <span className="wizard-chip">+{data.teachers.length - 16} more</span>
-                  ) : null}
-                  {data.teachers.length === 0 ? <span className="empty-mini">No staff records yet.</span> : null}
                 </span>
               </span>
             </button>
@@ -310,13 +369,22 @@ export function SetupWizard({
               <span className="choice-body">
                 <strong>Accept the default course assignments</strong>
                 <small>
-                  {runningCourses.length} running course{runningCourses.length === 1 ? "" : "s"} · {totalMeetings} weekly
-                  meeting{totalMeetings === 1 ? "" : "s"} · {data.courses.length} catalog courses.
+                  Shipped chart: {shippedRunning.length} running course{shippedRunning.length === 1 ? "" : "s"} ·{" "}
+                  {shippedMeetings} weekly meeting{shippedMeetings === 1 ? "" : "s"} · {shippedSchool.courses.length}{" "}
+                  catalog courses.{" "}
+                  {staffIsShipped && coursesAreShipped
+                    ? "Already in place on this planner."
+                    : "Finishing puts these staff assignments and meeting counts on the catalog courses."}
                 </small>
-                {unassigned.length > 0 ? (
+                {!willUseShippedStaff ? (
                   <span className="choice-warn">
-                    {unassigned.length} running course{unassigned.length === 1 ? " has" : "s have"} no teacher assigned
-                    yet — you can fix that on the catalog tab later.
+                    The shipped chart uses the shipped teachers. Go back and accept the default staff, or assign
+                    courses to your own staff below.
+                  </span>
+                ) : !coursesAreShipped ? (
+                  <span className="choice-warn">
+                    Your saved course staffing differs; finishing replaces it with the shipped chart. Courses you
+                    added yourself stay.
                   </span>
                 ) : null}
               </span>

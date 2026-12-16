@@ -10,6 +10,7 @@ import {
   ClipboardList,
   Download,
   Eraser,
+  FolderOpen,
   History,
   MoreHorizontal,
   Plus,
@@ -65,6 +66,7 @@ import { CATALOG_SIZE, missingCatalogCount } from "./lib/catalog";
 import { defaultCounts } from "./lib/reset";
 import { ConflictListCheck } from "./components/ConflictListCheck";
 import { SetupWizard } from "./components/SetupWizard";
+import { SavesModal } from "./components/SavesModal";
 import {
   WINDOWS_DOWNLOAD_IS_HOSTED,
   WINDOWS_DOWNLOAD_URL,
@@ -149,6 +151,7 @@ export default function App() {
   const [windowsHelp, setWindowsHelp] = useState(false);
   const [conflictCheck, setConflictCheck] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [savesOpen, setSavesOpen] = useState(false);
   /** null = still checking; false = the .exe is not bundled with the published site. */
   const [exeAvailable, setExeAvailable] = useState<boolean | null>(null);
   const [saveName, setSaveName] = useState("");
@@ -211,16 +214,15 @@ export default function App() {
    * or ?fresh=1) and only until it has been finished or skipped once. Existing
    * saves are never interrupted by an upgrade.
    */
-  const autoSetupChecked = useRef(false);
   useEffect(() => {
-    if (!planner.hydrated || autoSetupChecked.current) return;
-    autoSetupChecked.current = true;
+    if (!planner.hydrated) return;
     if (planner.firstOpen && !data.meta.setupComplete) setSetupOpen(true);
   }, [planner.hydrated, planner.firstOpen, data.meta.setupComplete]);
 
-  const closeSetup = () => {
+  const closeSetup = (message?: string) => {
     setSetupOpen(false);
     planner.markSetupComplete();
+    if (typeof message === "string" && message) notify(message, "success");
   };
 
   const addConflictPairList = (pairs: [string, string][]) => {
@@ -657,6 +659,17 @@ export default function App() {
             </p>
           </div>
           <div className="mast-actions">
+            <button
+              type="button"
+              className="btn btn-sm saves-button"
+              onClick={() => setSavesOpen(true)}
+              title="Named planners: open, rename, create a new one from the shipped school, or delete"
+            >
+              <FolderOpen size={13} />{" "}
+              <span className="saves-button-label">
+                {planner.saves.find((save) => save.id === planner.activeSaveId)?.name ?? "Named saves"}
+              </span>
+            </button>
             {runningInDesktop ? null : (
               <button type="button" className="btn btn-sm mast-download" onClick={getWindowsApp}>
                 <MonitorDown size={13} /> Windows app
@@ -931,6 +944,11 @@ export default function App() {
                         label: "Check the school's conflict list",
                         icon: <ShieldCheck size={14} />,
                         onClick: () => setConflictCheck(true),
+                      },
+                      {
+                        label: "Named saves…",
+                        icon: <FolderOpen size={14} />,
+                        onClick: () => setSavesOpen(true),
                       },
                       {
                         label: "Setup wizard",
@@ -1670,6 +1688,20 @@ export default function App() {
         />
       </Modal>
 
+      <SavesModal
+        open={savesOpen}
+        onClose={() => setSavesOpen(false)}
+        saves={planner.saves}
+        activeSaveId={planner.activeSaveId}
+        location={planner.savesLocation}
+        onOpen={planner.openSave}
+        onCreate={planner.createSave}
+        onRename={planner.renameSave}
+        onDelete={planner.deleteSave}
+        onOpenFolder={planner.openSavesFolder}
+        onNotify={(message, tone = "info") => notify(message, tone)}
+      />
+
       <SetupWizard
         open={setupOpen}
         data={data}
@@ -1679,7 +1711,9 @@ export default function App() {
         onEditTeacher={(teacher) => setTeacherEditor({ teacher })}
         onAddTeacher={() => setTeacherEditor({ teacher: null })}
         onClearDefaultStaff={clearDefaultStaffFromWizard}
+        onApplyDefaultStaff={planner.applyDefaultStaff}
         onEditCourse={(course) => setEditor({ course })}
+        onApplyDefaultCourseAssignments={planner.applyDefaultCourseAssignments}
         onAddPairs={addConflictPairList}
         onClearAllConflicts={clearAllConflictsAsk}
         onAllowPair={allowSharingPair}
@@ -1768,7 +1802,20 @@ export default function App() {
           open
           data={data}
           course={editor.course}
-          onSave={(course) => planner.saveCourse(course)}
+          onSave={(course) => {
+            const issues = planner.saveCourse(course);
+            if (issues.length > 0) {
+              notify(
+                `Course saved. ${issues.length} existing placement${issues.length === 1 ? "" : "s"} now break${
+                  issues.length === 1 ? "s" : ""
+                } a rule — open “Conflict review” on the grid to see where.`,
+                "info",
+              );
+            } else {
+              notify("Course saved.", "success");
+            }
+            return issues;
+          }}
           onDelete={(courseId) => {
             planner.deleteCourse(courseId);
             setEditor(null);

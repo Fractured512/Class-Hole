@@ -881,9 +881,14 @@ describe("HS ELD in the shipped catalog", () => {
     const before = createSchoolData();
     const legacy = {
       ...before,
+      // A pre-catalog save had no conflict matrix yet.
       courses: before.courses
         .filter((course) => course.code !== "HSELDL" && course.code !== "HSELDH")
-        .map((course) => (course.code === "ENG9" ? { ...course, name: "English 9 (room 4)" } : course)),
+        .map((course) =>
+          course.code === "ENG9"
+            ? { ...course, name: "English 9 (room 4)", conflicts: [] }
+            : { ...course, conflicts: [] },
+        ),
       meta: { ...before.meta, catalogVersion: 1 },
     };
     const upgraded = upgradeCatalogCourses(legacy);
@@ -1345,8 +1350,9 @@ describe("the default school's timetable", () => {
     expect(sections.HSELDH).toBe(1);
   });
 
-  test("starts clean, with no conflict matrix and no rule breaks", () => {
-    expect(data.courses.every((course) => course.conflicts.length === 0)).toBe(true);
+  test("ships with the 181 default conflicts and no rule breaks", () => {
+    expect(conflictPairs(data.courses)).toHaveLength(CONFIRMED_CONFLICT_PAIRS.length);
+    expect(data.courses.some((course) => course.conflicts.length > 0)).toBe(true);
     expect(structuralIssues(data)).toEqual([]);
     expect(auditSchedule(data)).toEqual([]);
     expect(data.placements.length).toBe(

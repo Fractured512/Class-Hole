@@ -1,9 +1,46 @@
-const { app, BrowserWindow, shell, Menu } = require("electron");
+const { app, BrowserWindow, shell, Menu, ipcMain } = require("electron");
 const path = require("node:path");
 const { startLocalServer } = require("./server.cjs");
+const { createFileLibrary } = require("./library-store.cjs");
 
 const isDev = !app.isPackaged;
 let localServer = null;
+let fileLibrary = null;
+
+function savesDir() {
+  try {
+    return path.join(app.getPath("documents"), "Class Hole Saves");
+  } catch {
+    // Some managed Windows profiles have no Documents folder; keep the saves
+    // beside the app's own data rather than failing to start.
+    return path.join(app.getPath("userData"), "saves");
+  }
+}
+
+function registerLibraryHandlers() {
+  if (!fileLibrary) fileLibrary = createFileLibrary(savesDir());
+  ipcMain.handle("library:list", () => fileLibrary.list());
+  ipcMain.handle("library:read", (_event, id) => fileLibrary.read(id));
+  ipcMain.handle("library:write", (_event, record) => {
+    fileLibrary.write(record);
+    return true;
+  });
+  ipcMain.handle("library:remove", (_event, id) => {
+    fileLibrary.remove(id);
+    return true;
+  });
+  ipcMain.handle("library:set-active", (_event, id) => {
+    fileLibrary.setActive(id);
+    return true;
+  });
+  ipcMain.handle("library:folder", () => fileLibrary.folder());
+  ipcMain.handle("library:open-folder", async () => {
+    const dir = fileLibrary.folder();
+    require("node:fs").mkdirSync(dir, { recursive: true });
+    const error = await shell.openPath(dir);
+    return error || "";
+  });
+}
 
 async function createWindow() {
   const win = new BrowserWindow({
@@ -19,6 +56,7 @@ async function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      preload: path.join(__dirname, "preload.cjs"),
     },
   });
 
@@ -86,6 +124,7 @@ if (!gotLock) {
 
 app.whenReady().then(() => {
   if (!gotLock) return;
+  registerLibraryHandlers();
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   createWindow();
   app.on("activate", () => {

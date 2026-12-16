@@ -931,6 +931,7 @@ function runAttempt(
 
   const place = (unitIndex: number, periodId: string): boolean => {
     const unit = units[unitIndex];
+    const prepCap = hardPrep ? data.teachers.length - prepBounds.min : Number.POSITIVE_INFINITY;
     columns[unitIndex] = periodId;
     columnRefs.set(periodId, [...(columnRefs.get(periodId) ?? []), ...unit.refs]);
     const present = columnCourses.get(periodId) ?? new Set<string>();
@@ -944,6 +945,12 @@ function runAttempt(
     student.place(unitIndex, periodId);
     addUnitCoverage(unitIndex, periodId);
     if (!refreshColumn(periodId)) {
+      unplace(unitIndex, periodId);
+      return false;
+    }
+    if (hardPrep && teachersIn(periodId).size > prepCap) {
+      // The hard column range can only get tighter from here: a column that is
+      // already over the teaching cap can never come back into range.
       unplace(unitIndex, periodId);
       return false;
     }
@@ -1018,8 +1025,20 @@ function runAttempt(
     let score = newGrades * 8 - size * 0.6 + rng() * 2.4;
     if (hardPrep) {
       const teachers = data.teachers.length;
-      const onPrep = teachers - (size + unit.refs.length);
-      if (onPrep < prepBounds.min || onPrep > prepBounds.max) score -= 12;
+      const leastTeaching = Number.isFinite(prepBounds.max) ? teachers - prepBounds.max : 0;
+      const mostTeaching = teachers - prepBounds.min;
+      const usedNow = new Set(columnStaff.get(periodId)?.values() ?? []).size;
+      const after = Math.min(teachers, usedNow + unit.refs.length);
+      if (after > mostTeaching) {
+        score -= 40;
+      } else if (usedNow < leastTeaching) {
+        // Columns short of the minimum teaching load need the classes most.
+        score += 6 + (after - usedNow) * 1.5;
+      } else {
+        score += 2;
+      }
+      const target = (leastTeaching + mostTeaching) / 2;
+      score -= Math.abs(after - target) * 0.5;
     }
     return score;
   };

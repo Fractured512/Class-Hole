@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createDemoData, createSchoolData } from "../lib/demo";
+import {
+  applyDefaultCourseAssignmentsData,
+  applyDefaultStaffData,
+  createDemoData,
+  createSchoolData,
+} from "../lib/demo";
 import { dropLooseOverrides, sanitizeCourses } from "../lib/conflicts";
 import {
   addAllowedPairData,
@@ -13,6 +18,22 @@ import { generateSchedule, type SolveResult } from "../lib/solver";
 import { loadPlannerData, savePlannerData, savePlannerDataSync } from "../lib/storage";
 import { clearDefaults, type Cleared } from "../lib/reset";
 import { planStartup, pruneDangling } from "../lib/startup";
+import {
+  loadLibrary,
+  newSaveId,
+  openSavesFolder as openSavesFolderOnDisk,
+  readSave,
+  removeSave,
+  saveActiveId,
+  savesLocation as readSavesLocation,
+  sortSaves,
+  uniqueSaveName,
+  writeSave,
+  type LibraryState,
+  type SaveMeta,
+  type SaveRecord,
+  type SavesLocation,
+} from "../lib/library";
 import type { Course, Placement, PlannerData, Settings, Snapshot, Teacher } from "../lib/types";
 
 export type SaveStatus = "loading" | "saving" | "saved" | "error";
@@ -86,6 +107,10 @@ export interface PlannerApi {
   addConflictPairs: (pairs: [string, string][]) => number;
   /** Remove every course conflict. Returns how many pairs were cleared. */
   clearAllConflicts: () => number;
+  /** Replace the roster with the shipped default teachers, dropping old links. */
+  applyDefaultStaff: () => void;
+  /** Put the shipped staff chart and meeting counts back on catalog courses. */
+  applyDefaultCourseAssignments: () => void;
   /**
    * Permanently allow two conflicting courses to share a column: the conflict
    * edge is removed on both courses and the decision is saved in
@@ -107,6 +132,102 @@ export interface PlannerApi {
   /** Set when a saved planner predates the school catalog. Cleared once shown. */
   catalogNotice: string | null;
   clearCatalogNotice: () => void;
+  /** Named planners stored on this machine, most recently edited first. */
+  saves: SaveMeta[];
+  activeSaveId: string | null;
+  /** Where named saves live: a folder path on desktop, browser storage on the web. */
+  savesLocation: SavesLocation | null;
+  /** Close the open save and open another named planner. */
+  openSave: (id: string) => Promise<boolean>;
+  /**
+   * Create a named planner. With `fromCurrent` it is a copy of the open planner;
+   * otherwise it starts from the shipped school's defaults.
+   */
+  createSave: (name: string, fromCurrent?: boolean) => Promise<SaveMeta>;
+  /** Rename a save. Returns the name actually used (deduplicated), or null. */
+  renameSave: (id: string, name: string) => Promise<string | null>;
+  /** Delete a save. The last remaining save cannot be deleted. */
+  deleteSave: (id: string) => Promise<boolean>;
+  openSavesFolder: () => Promise<boolean>;
+}
+
+interface BootResult {
+  plan: ReturnType<typeof planStartup>;
+  activeId: string;
+  saves: SaveMeta[];
+  savesLoc: SavesLocation | null;
+}
+
+/**
+ * One shared startup promise. React StrictMode mounts effects twice in
+ * development; without this, the first load would create two named saves (one
+ * of them an orphaned record nothing points at).
+ */
+let bootPromise: Promise<BootResult> | null = null;
+
+function bootPlannerApp(): Promise<BootResult> {
+  if (bootPromise) return bootPromise;
+  bootPromise = (async () => {
+    // `?fresh=1` ignores the saved planner: a way out of a stale or wrong copy,
+    // and a URL that no cached page can answer.
+    const forceFresh =
+      typeof location !== "undefined" && new URLSearchParams(location.search).has("fresh");
+    let library: LibraryState = { activeId: null, saves: [] };
+    try {
+      library = await loadLibrary();
+    } catch {
+      // No library yet (or storage refused): handled below as a first open.
+    }
+    let stored: PlannerData | null = null;
+    // `?fresh=1` never touches the open named save: it lands in a new save below.
+    let activeId = forceFresh ? null : library.activeId;
+    if (activeId) {
+      try {
+        const record = await readSave(activeId);
+        if (record) stored = record.data;
+        else activeId = null;
+      } catch {
+        activeId = null;
+      }
+    }
+    // No active named save yet: an older single-planner save still opens and
+    // becomes the first named save, so nobody loses work on upgrade.
+    if (!stored && !forceFresh) {
+      try {
+        stored = await loadPlannerData();
+      } catch {
+        stored = null;
+      }
+    }
+    const plan = planStartup(stored, forceFresh);
+    let nextSaves = library.saves;
+    if (!activeId || !nextSaves.some((save) => save.id === activeId)) {
+      const now = new Date().toISOString();
+      const id = newSaveId();
+      const name = uniqueSaveName(nextSaves, plan.data.settings.schoolName || "My planner");
+      const meta: SaveMeta = { id, name, createdAt: now, updatedAt: now };
+      try {
+        await writeSave({ ...meta, data: plan.data });
+      } catch {
+        // The in-memory library still works; the next autosave retries.
+      }
+      nextSaves = [meta, ...nextSaves];
+      activeId = id;
+      try {
+        await saveActiveId(id);
+      } catch {
+        // ignore: the active id is also kept in memory
+      }
+    }
+    let savesLoc: SavesLocation | null = null;
+    try {
+      savesLoc = await readSavesLocation();
+    } catch {
+      savesLoc = null;
+    }
+    return { plan, activeId, saves: nextSaves, savesLoc };
+  })();
+  return bootPromise;
 }
 
 export function usePlanner(): PlannerApi {
@@ -117,25 +238,59 @@ export function usePlanner(): PlannerApi {
   const [canUndo, setCanUndo] = useState(false);
   const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
   const [firstOpen, setFirstOpen] = useState(false);
+  const [saves, setSaves] = useState<SaveMeta[]>([]);
+  const [activeSaveId, setActiveSaveId] = useState<string | null>(null);
+  const [savesLocation, setSavesLocation] = useState<SavesLocation | null>(null);
   const past = useRef<Placement[][]>([]);
   const dataRef = useRef(data);
   dataRef.current = data;
+  const activeSaveIdRef = useRef<string | null>(null);
+  const savesRef = useRef<SaveMeta[]>([]);
+
+  /**
+   * Write the open planner to its working copy and to the active named save.
+   * Called by the autosave timer, Ctrl+S, and before switching saves.
+   */
+  const persistNow = useCallback(async () => {
+    const payload = dataRef.current;
+    const id = activeSaveIdRef.current;
+    await savePlannerData(payload);
+    if (!id) return;
+    const meta = savesRef.current.find((save) => save.id === id);
+    if (!meta) {
+      await saveActiveId(id);
+      return;
+    }
+    const updatedAt = new Date().toISOString();
+    await writeSave({ ...meta, updatedAt, data: payload });
+    const nextSaves = savesRef.current.map((save) =>
+      save.id === id ? { ...save, updatedAt } : save,
+    );
+    savesRef.current = nextSaves;
+    setSaves(nextSaves);
+    await saveActiveId(id);
+  }, []);
 
   useEffect(() => {
     let alive = true;
-    // `?fresh=1` ignores the saved planner: a way out of a stale or wrong copy,
-    // and a URL that no cached page can answer.
-    const forceFresh =
-      typeof location !== "undefined" && new URLSearchParams(location.search).has("fresh");
-    loadPlannerData().then((stored) => {
-      if (!alive) return;
-      const plan = planStartup(stored, forceFresh);
-      dataRef.current = plan.data;
-      setData(plan.data);
-      setFirstOpen(plan.firstOpen);
-      if (plan.notice) setCatalogNotice(plan.notice);
-      setHydrated(true);
-    });
+    bootPlannerApp()
+      .then((boot) => {
+        if (!alive) return;
+        const { plan, activeId, saves: nextSaves, savesLoc } = boot;
+        activeSaveIdRef.current = activeId;
+        savesRef.current = nextSaves;
+        setActiveSaveId(activeId);
+        setSaves(nextSaves);
+        setSavesLocation(savesLoc);
+        dataRef.current = plan.data;
+        setData(plan.data);
+        setFirstOpen(plan.firstOpen);
+        if (plan.notice) setCatalogNotice(plan.notice);
+        setHydrated(true);
+      })
+      .catch(() => {
+        if (alive) setHydrated(true);
+      });
     return () => {
       alive = false;
     };
@@ -145,7 +300,7 @@ export function usePlanner(): PlannerApi {
     if (!hydrated) return;
     setSaveStatus("saving");
     const timer = setTimeout(() => {
-      savePlannerData(data)
+      persistNow()
         .then(() => {
           setSaveStatus("saved");
           setLastSavedAt(new Date());
@@ -153,19 +308,19 @@ export function usePlanner(): PlannerApi {
         .catch(() => setSaveStatus("error"));
     }, 300);
     return () => clearTimeout(timer);
-  }, [data, hydrated]);
+  }, [data, hydrated, persistNow]);
 
   const saveNow = useCallback(async () => {
     setSaveStatus("saving");
     try {
-      await savePlannerData(dataRef.current);
+      await persistNow();
       setSaveStatus("saved");
       setLastSavedAt(new Date());
     } catch {
       setSaveStatus("error");
       throw new Error("Could not write the planner to local storage.");
     }
-  }, []);
+  }, [persistNow]);
 
   // Closing the window can beat the autosave delay, so write synchronously on
   // the way out rather than trusting the timer.
@@ -707,7 +862,10 @@ export function usePlanner(): PlannerApi {
       const result = addConflictPairsData(current, pairs);
       if (result.added === 0) return 0;
       remember();
-      commit(result.data);
+      commit({
+        ...result.data,
+        meta: { ...result.data.meta, conflictsCleared: false },
+      });
       return result.added;
     },
     [commit, remember],
@@ -725,9 +883,32 @@ export function usePlanner(): PlannerApi {
     commit({
       ...current,
       courses: current.courses.map((course) => ({ ...course, conflicts: [] })),
-      meta: { ...current.meta, updatedAt: new Date().toISOString() },
+      meta: { ...current.meta, conflictsCleared: true, updatedAt: new Date().toISOString() },
     });
     return total / 2;
+  }, [commit, remember]);
+
+  const applyDefaultStaff = useCallback(() => {
+    const current = dataRef.current;
+    const next = applyDefaultStaffData(current);
+    if (JSON.stringify(next.teachers) === JSON.stringify(current.teachers) &&
+        JSON.stringify(next.courses) === JSON.stringify(current.courses) &&
+        next.placements.length === current.placements.length) {
+      return;
+    }
+    remember();
+    commit(next);
+  }, [commit, remember]);
+
+  const applyDefaultCourseAssignments = useCallback(() => {
+    const current = dataRef.current;
+    const next = applyDefaultCourseAssignmentsData(current);
+    if (JSON.stringify(next.courses) === JSON.stringify(current.courses) &&
+        next.placements.length === current.placements.length) {
+      return;
+    }
+    remember();
+    commit(next);
   }, [commit, remember]);
 
   const addAllowedPair = useCallback(
@@ -824,6 +1005,178 @@ export function usePlanner(): PlannerApi {
     return kept;
   }, [commit]);
 
+  const applySaveChange = useCallback((record: SaveRecord) => {
+    past.current = [];
+    setCanUndo(false);
+    dataRef.current = record.data;
+    setData(record.data);
+  }, []);
+
+  const openSave = useCallback(
+    async (id: string) => {
+      if (id === activeSaveIdRef.current) return true;
+      if (!savesRef.current.some((save) => save.id === id)) return false;
+      try {
+        await persistNow();
+      } catch {
+        // Switching still works even if the old save could not be flushed.
+      }
+      let record: SaveRecord | null = null;
+      try {
+        record = await readSave(id);
+      } catch {
+        record = null;
+      }
+      if (!record) return false;
+      applySaveChange(record);
+      activeSaveIdRef.current = id;
+      setActiveSaveId(id);
+      setFirstOpen(false);
+      try {
+        await saveActiveId(id);
+        await savePlannerData(record.data);
+      } catch {
+        // The autosave timer retries the working copy.
+      }
+      return true;
+    },
+    [applySaveChange, persistNow],
+  );
+
+  const createSave = useCallback(
+    async (name: string, fromCurrent = false) => {
+      if (fromCurrent) {
+        try {
+          await persistNow();
+        } catch {
+          // The copy is taken from the in-memory planner either way.
+        }
+      }
+      const now = new Date().toISOString();
+      const chosen = uniqueSaveName(savesRef.current, name);
+      const id = newSaveId();
+      const payload = fromCurrent ? dataRef.current : createSchoolData();
+      const meta: SaveMeta = { id, name: chosen, createdAt: now, updatedAt: now };
+      await writeSave({ ...meta, data: payload });
+      const nextSaves = [meta, ...savesRef.current];
+      savesRef.current = nextSaves;
+      setSaves(nextSaves);
+      activeSaveIdRef.current = id;
+      setActiveSaveId(id);
+      try {
+        await saveActiveId(id);
+      } catch {
+        // ignore: kept in memory
+      }
+      if (!fromCurrent) {
+        past.current = [];
+        setCanUndo(false);
+        dataRef.current = payload;
+        setData(payload);
+        setFirstOpen(true);
+        try {
+          await savePlannerData(payload);
+        } catch {
+          // autosave retries
+        }
+      }
+      return meta;
+    },
+    [persistNow],
+  );
+
+  const renameSave = useCallback(async (id: string, raw: string) => {
+    const meta = savesRef.current.find((save) => save.id === id);
+    if (!meta) return null;
+    const name = uniqueSaveName(
+      savesRef.current.filter((save) => save.id !== id),
+      raw,
+    );
+    let payload: PlannerData;
+    if (id === activeSaveIdRef.current) {
+      payload = dataRef.current;
+    } else {
+      let record: SaveRecord | null = null;
+      try {
+        record = await readSave(id);
+      } catch {
+        record = null;
+      }
+      if (!record) return null;
+      payload = record.data;
+    }
+    const updatedAt = new Date().toISOString();
+    await writeSave({ ...meta, name, updatedAt, data: payload });
+    const nextSaves = savesRef.current.map((save) =>
+      save.id === id ? { ...save, name, updatedAt } : save,
+    );
+    savesRef.current = nextSaves;
+    setSaves(nextSaves);
+    return name;
+  }, []);
+
+  const deleteSave = useCallback(
+    async (id: string) => {
+      if (savesRef.current.length <= 1) return false;
+      const target = savesRef.current.find((save) => save.id === id);
+      if (!target) return false;
+      try {
+        await removeSave(id);
+      } catch {
+        return false;
+      }
+      const remaining = savesRef.current.filter((save) => save.id !== id);
+      if (id !== activeSaveIdRef.current) {
+        savesRef.current = remaining;
+        setSaves(remaining);
+        return true;
+      }
+      let picked: { meta: SaveMeta; record: SaveRecord } | null = null;
+      for (const candidate of sortSaves(remaining)) {
+        let record: SaveRecord | null = null;
+        try {
+          record = await readSave(candidate.id);
+        } catch {
+          record = null;
+        }
+        if (record) {
+          picked = { meta: candidate, record };
+          break;
+        }
+      }
+      if (picked) {
+        applySaveChange(picked.record);
+        activeSaveIdRef.current = picked.meta.id;
+        setActiveSaveId(picked.meta.id);
+        setFirstOpen(false);
+        savesRef.current = remaining;
+        setSaves(remaining);
+        try {
+          await saveActiveId(picked.meta.id);
+          await savePlannerData(picked.record.data);
+        } catch {
+          // autosave retries
+        }
+        return true;
+      }
+      // Every remaining save was unreadable: clear them out and start fresh.
+      for (const save of remaining) {
+        try {
+          await removeSave(save.id);
+        } catch {
+          // ignore
+        }
+      }
+      savesRef.current = [];
+      setSaves([]);
+      await createSave("My planner");
+      return true;
+    },
+    [applySaveChange, createSave],
+  );
+
+  const openSavesFolder = useCallback(async () => openSavesFolderOnDisk(), []);
+
   return {
     data,
     hydrated,
@@ -860,11 +1213,21 @@ export function usePlanner(): PlannerApi {
     loadCatalog,
     addConflictPairs,
     clearAllConflicts,
+    applyDefaultStaff,
+    applyDefaultCourseAssignments,
     addAllowedPair,
     removeAllowedPair,
     firstOpen,
     markSetupComplete,
     catalogNotice,
     clearCatalogNotice: () => setCatalogNotice(null),
+    saves,
+    activeSaveId,
+    savesLocation,
+    openSave,
+    createSave,
+    renameSave,
+    deleteSave,
+    openSavesFolder,
   };
 }

@@ -1,1 +1,1 @@
-bun run dev -- --port $PORT --host 0.0.0.0
+vp dev --host 127.0.0.1 --port 3000

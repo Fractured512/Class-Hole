@@ -241,8 +241,8 @@ export function upgradeCatalogCourses(data: PlannerData): { data: PlannerData; a
   };
 }
 
-/** Bump when the shipped catalog changes materially, so old saves can upgrade. */
-export const CATALOG_VERSION = 3;
+/** Bump when the shipped catalog or its default rules change, so old saves can upgrade. */
+export const CATALOG_VERSION = 4;
 
 /** Number of courses in the shipped catalog, handy for the UI and tests. */
 export const CATALOG_SIZE = ENTRIES.length;

@@ -156,6 +156,11 @@ export interface PlannerData {
      */
     setupComplete?: boolean;
     /**
+     * True when someone deliberately cleared every conflict. Catalog upgrades
+     * then leave the empty list alone instead of putting the shipped preset back.
+     */
+    conflictsCleared?: boolean;
+    /**
      * Conflict-list exceptions added in the app, stored by course code so they
      * survive a catalog reload. Each pair has its conflict edge removed on both
      * courses and stays listed here so "Remove allowance" can restore it. The
