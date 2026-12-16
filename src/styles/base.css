@@ -318,6 +318,15 @@ a {
   white-space: nowrap;
 }
 
+/* Which build is on screen. Makes a stale cached tab obvious at a glance. */
+.build-stamp {
+  margin-left: 8px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line-strong);
+  color: var(--muted);
+  opacity: 0.85;
+}
+
 .mast-actions {
   display: flex;
   align-items: center;
@@ -470,6 +479,20 @@ a {
   line-height: 15px;
 }
 
+/* The count of conflicts a school has deliberately excepted. */
+.override-badge {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--marigold-deep);
+  background: color-mix(in srgb, var(--marigold) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--marigold-deep) 35%, transparent);
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 16px;
+}
+
 .tab[aria-selected="true"] .tab-count {
   background: var(--ink);
   border-color: var(--ink);
@@ -479,7 +502,9 @@ a {
 /* ---------- Page ---------- */
 .page {
   padding: 20px 0 60px;
-  animation: page-in 240ms ease-out both;
+  /* No `both`: a retained transform would make this a containing block for
+     every fixed-position dialog. */
+  animation: page-in 240ms ease-out;
 }
 
 .page-head {
@@ -636,6 +661,44 @@ a {
 
 .spin {
   animation: spin 0.9s linear infinite;
+}
+
+/* ---------- Shelf warning ---------- */
+/* Shown only when the open planner is not the shipped school: an old save that
+   would otherwise look like a stale deployment. */
+.shelf-warning {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--marigold-deep) 40%, var(--line-strong));
+  border-left: 3px solid var(--marigold-deep);
+  background: color-mix(in srgb, var(--marigold) 12%, var(--sheet));
+  border-radius: 2px;
+}
+
+.shelf-warning svg {
+  flex: none;
+  color: var(--marigold-deep);
+}
+
+.shelf-warning-copy {
+  flex: 1 1 320px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.shelf-warning-copy strong {
+  font-weight: 700;
+}
+
+.shelf-warning-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* ---------- Status strip ---------- */

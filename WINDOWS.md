@@ -11,19 +11,22 @@ cap), so it is delivered through **GitHub Releases** instead. Testers open the
 project's **Releases** page, take the newest release, and download
 `ClassHole-Portable.exe`. No installation is required.
 
-The site's gold **Windows app** button points at that release. To wire it up,
-build the site with the release URL:
+The site's gold **Windows app** button points at that release. `RELEASE_REPO` in
+`src/lib/download.ts` is already set to `Fractured512/Class-Hole`, so a normal
+build uses:
 
-```sh
-VITE_WINDOWS_DOWNLOAD_URL=https://github.com/<owner>/<repo>/releases/latest/download/ClassHole-Portable.exe \
-  bun run build
+```
+https://github.com/Fractured512/Class-Hole/releases/latest/download/ClassHole-Portable.exe
 ```
 
-Then publish the `dist/` folder. The `/releases/latest/download/<file>` URL always
-serves the newest release, so the site never needs republishing when a new build
-is tagged.
+Publish the `dist/` folder from a normal `bun run build`. The
+`/releases/latest/download/<file>` URL always serves the newest release, so the
+site never needs republishing when a new build is tagged. `VITE_WINDOWS_DOWNLOAD_URL`
+can override this at build time if the release ever moves (always pass it
+explicitly, even as `VITE_WINDOWS_DOWNLOAD_URL=""`, because the build cache can
+reuse an old value when the variable is left unset).
 
-Without that variable the button falls back to `/download/ClassHole-Portable.exe`
+Without a hosted release URL the button falls back to `/download/ClassHole-Portable.exe`
 in the workspace, and it only offers a real download when the file is a genuine
 binary (the availability probe requires a size over 5 MB). If the file is missing
 or is the placeholder note left after storage cleanup, the button opens a help

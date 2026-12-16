@@ -11,10 +11,19 @@ and one button builds a conflict-free schedule.
   eligibility (7–12), meetings per week, color, and an optional **fixed period** the
   course must use.
 - **Conflicts:** tick which courses cannot share a column. Rules are symmetrical, so
-  editing one course updates the other side.
+  editing one course updates the other side. A pair is enforced at student level: two
+  courses may share a column only when a student could still take both in different
+  columns. The conflict worksheet also lets you allow two conflicting courses to share
+  a column, and that decision is saved with the planner.
+- **Setup wizard:** on a fresh school, walks through staff, courses, and conflict rules,
+  with a choice to accept the shipped defaults or set each part up by hand. Reopen it
+  later from the Class list, Planner settings, or the grid's Export menu.
 - **PREP:** every teacher keeps at least one free column. Lock specific PREP periods
   per teacher, and optionally enforce the per-column PREP range as a hard rule.
-- **Generate:** backtracking search that satisfies every rule, then saves the run.
+- **Generate:** backtracking search that satisfies every rule, then saves the run. Grade
+  coverage is enforced too: every grade with running courses gets a class in every
+  enabled period. If a grade's course setup cannot cover every column, the run warns
+  which grade and period instead of reporting a finished schedule.
 - **Versions:** every generated run is saved automatically. Compare any version with
   the current grid, restore it, rename it, or delete it.
 - **Export:** CSV for the office, JSON for backup and for moving a planner between

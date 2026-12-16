@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import type { Course } from "../lib/types";
 import { COLOR_KEYS, DEPARTMENT_COLORS, type ColorKey } from "../lib/types";
@@ -61,6 +62,7 @@ export function Modal({
   footer,
   accent = "default",
   labelledBy,
+  wide = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -70,6 +72,7 @@ export function Modal({
   footer?: ReactNode;
   accent?: "default" | "danger";
   labelledBy?: string;
+  wide?: boolean;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -86,10 +89,16 @@ export function Modal({
   }, [open, onClose]);
 
   if (!open) return null;
-  return (
+  /**
+   * Portalled to <body> on purpose. `position: fixed` is resolved against the
+   * nearest ancestor with a transform, and the page wrapper keeps one from its
+   * entrance animation — so an in-tree modal was centred on the whole document
+   * and opened far below the fold on a long page.
+   */
+  return createPortal(
     <div className="backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div
-        className={`modal${accent === "danger" ? " modal-danger" : ""}`}
+        className={`modal${wide ? " modal-wide" : ""}${accent === "danger" ? " modal-danger" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-label={labelledBy ? undefined : title}
@@ -107,7 +116,8 @@ export function Modal({
         <div className="modal-body">{children}</div>
         {footer ? <div className="modal-foot">{footer}</div> : null}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -143,7 +153,9 @@ export function Drawer({
   }, [open, onClose]);
 
   if (!open) return null;
-  return (
+  // Portalled for the same reason as Modal: a transformed ancestor would pin this
+  // panel to the document instead of the viewport.
+  return createPortal(
     <div className="backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <aside
         className={`drawer drawer-${side}`}
@@ -163,7 +175,8 @@ export function Drawer({
         <div className="drawer-body">{children}</div>
         {footer ? <div className="drawer-foot">{footer}</div> : null}
       </aside>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

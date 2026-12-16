@@ -19,6 +19,31 @@ export interface Teacher {
   prepPins: string[];
 }
 
+/**
+ * When a course runs. A year course occupies its cell for the whole year; a
+ * semester course frees that cell in the other semester, which is why two
+ * semester courses with different terms may share one teacher's cell.
+ */
+export type Term = "Y" | "F" | "S";
+
+export const TERMS: Term[] = ["Y", "F", "S"];
+export const TERM_LABEL: Record<Term, string> = { Y: "Year", F: "Fall", S: "Spring" };
+export const TERM_SHORT: Record<Term, string> = { Y: "Y", F: "F", S: "S" };
+
+/** True when the two terms are ever running at the same time. */
+export function termsOverlap(a: Term, b: Term): boolean {
+  return a === "Y" || b === "Y" || a === b;
+}
+
+/**
+ * True when the two courses run in different semesters, so one teacher's cell
+ * can hold both. This is the only case where two classes share a cell, and the
+ * only case where a course conflict rule between them can be overridden.
+ */
+export function oppositeTerms(a: Term, b: Term): boolean {
+  return (a === "F" && b === "S") || (a === "S" && b === "F");
+}
+
 export interface Course {
   id: string;
   code: string;
@@ -32,6 +57,21 @@ export interface Course {
   staff: string[];
   /** Course ids that must not run in the same period (column). */
   conflicts: string[];
+  /**
+   * Conflicts that are deliberately allowed to share a column anyway, e.g. a
+   * pairing that works because two sections run opposite each other. The pair
+   * stays in `conflicts` so the rule is still visible; this list is the
+   * exception. Mirrored on both courses, and only valid for a real conflict.
+   */
+  allowedWith?: string[];
+  /** Whole year, or one semester. Defaults to "Y" for older saves. */
+  term: Term;
+  /**
+   * Course ids that must be scheduled in the same column as this one, e.g. a
+   * support class that has to line up with its core class. Optional, and capped
+   * at `MAX_SHARE_WITH` so the editor stays usable.
+   */
+  shareWith: string[];
   /** Grade levels that may enrol. */
   grades: number[];
   /** Meetings per week. Each meeting occupies its own cell. */
@@ -53,6 +93,11 @@ export interface Placement {
   periodId: string;
   /** 1-based meeting number for multi-section courses. */
   section: number;
+  /**
+   * A locked placement is part of the furniture: the generator keeps this exact
+   * class, teacher and column and rearranges everything else around it.
+   */
+  locked?: boolean;
 }
 
 export interface Snapshot {
@@ -99,6 +144,24 @@ export interface PlannerData {
      * told apart from real work.
      */
     catalogVersion?: number;
+    /**
+     * True when someone deliberately cleared the shipped courses. Without this
+     * the grid would keep insisting the planner is a stale save that is missing
+     * the catalog, and the next catalog upgrade would quietly put the rows back.
+     */
+    defaultsCleared?: boolean;
+    /**
+     * True once the setup wizard was finished or dismissed. First-run installs
+     * open the wizard once; existing saves are left alone.
+     */
+    setupComplete?: boolean;
+    /**
+     * Conflict-list exceptions added in the app, stored by course code so they
+     * survive a catalog reload. Each pair has its conflict edge removed on both
+     * courses and stays listed here so "Remove allowance" can restore it. The
+     * school's own shipped exceptions live in ALLOWED_PAIRS instead.
+     */
+    allowedPairs?: [string, string][];
   };
 }
 
@@ -165,6 +228,14 @@ export const DEPARTMENTS = [
   "Junior High Core",
   "Other (non-student course)",
 ] as const;
+
+/**
+ * Duty blocks (TOSA roles, dean, testing support) are staff time, not classes.
+ * They carry no grades on purpose: nobody "takes" them, so the grade-coverage
+ * rule — which exists to make sure every student has a class every period —
+ * does not apply to them.
+ */
+export const NON_STUDENT_DEPARTMENT = "Other (non-student course)";
 
 export const DEPARTMENT_COLORS: Record<string, ColorKey> = {
   English: "brick",

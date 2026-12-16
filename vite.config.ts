@@ -2,8 +2,13 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, lazyPlugins } from "vite-plus";
 
 // https://vite.dev/config/
+const builtAt = new Date().toISOString().slice(0, 16).replace("T", " ");
+const version = process.env.npm_package_version ?? "0.1.2";
+const buildStamp = `v${version} · ${builtAt} UTC`;
+
 export default defineConfig({
   base: "./",
+  define: { __APP_BUILD__: JSON.stringify(buildStamp) },
   server: {
     allowedHosts: process.env.FREECODE_PREVIEW_HOST ? [process.env.FREECODE_PREVIEW_HOST] : [],
   },

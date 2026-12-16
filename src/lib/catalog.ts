@@ -1,4 +1,5 @@
-import type { Course } from "./types";
+import type { Course, PlannerData } from "./types";
+import { sanitizeCourses } from "./conflicts";
 import { COLOR_KEYS, DEPARTMENT_COLORS } from "./types";
 import { DEFAULT_EXCLUSION_PAIRS } from "./default-exclusions";
 
@@ -47,6 +48,8 @@ const ENTRIES: Entry[] = [
   ["HIST8", "History 8", "Junior High Core", [8]],
   ["JHELDL", "JH ELD L", "English", [7, 8]],
   ["JHELDH", "JH ELD H", "English", [7, 8]],
+  ["HSELDL", "HS ELD L", "English", [9, 10, 11, 12]],
+  ["HSELDH", "HS ELD H", "English", [9, 10, 11, 12]],
   ["ETHNIC", "Ethnic Studies", "High School Elective", [9]],
   ["WLECO", "Wildlife Ecology", "High School Elective", [9, 10, 11, 12]],
   ["BIO", "Biology", "Science", [10]],
@@ -96,6 +99,13 @@ const ENTRIES: Entry[] = [
   ["PE", "PE", "High School Elective", [9, 10, 11, 12]],
   ["ADTOSA", "AD TOSA", "Other (non-student course)", []],
   ["JHPE", "JH PE", "Junior High Core", [7, 8]],
+  // Added after the first release, so PE is split by junior-high year and the
+  // JH elective block has a named slot for each grade. Shipped unstaffed and
+  // with no classes, like every other row nobody has been assigned yet.
+  ["PE7", "PE 7", "Junior High Core", [7]],
+  ["PE8", "PE 8", "Junior High Core", [8]],
+  ["JHEL7", "JH Elective 7", "Junior High Elective", [7]],
+  ["JHEL8", "JH Elective 8", "Junior High Elective", [8]],
   ["TECHENG", "Tech. & Eng.", "High School Elective", [9, 10, 11, 12]],
 ];
 
@@ -107,6 +117,17 @@ function colorFor(department: string, index: number): string {
  * Build the shipped courses. Period ids come from the planner settings so the
  * catalog only offers columns that actually exist.
  */
+/**
+ * Ids of the rows the shipped catalog creates.
+ *
+ * Used to tell an app-supplied course from one a school added, so "clear the
+ * defaults" can leave real work alone. The id rule is `c-<lowercased code>`,
+ * which `createCatalogCourses` has always used.
+ */
+export function shippedCourseIds(): Set<string> {
+  return new Set(ENTRIES.map(([code]) => `c-${code.toLowerCase()}`));
+}
+
 export function createCatalogCourses(periodIds: string[]): Course[] {
   const courses: Course[] = ENTRIES.map(([code, name, department, grades], index) => ({
     id: `c-${code.toLowerCase()}`,
@@ -118,14 +139,51 @@ export function createCatalogCourses(periodIds: string[]): Course[] {
     staff: [],
     conflicts: [],
     grades: [...grades],
-    sections: 1,
+    // Non-student roles (TOSA, IEP, dean) are not classes. Shipping them with a
+    // section would demand staff and periods for something that cannot be
+    // scheduled, so they start at zero; raise it if one really runs as a class.
+    sections: department === "Other (non-student course)" ? 0 : 1,
     estimates: {},
     pinnedPeriod: null,
+    term: "Y",
+    shareWith: [],
     notes: "",
   }));
 
-  applyDefaultExclusions(courses);
+  // No conflict matrix is applied here. The shipped baseline in
+  // `default-exclusions.ts` is the school's own preset, not this catalogue's:
+  // `applyDefaultExclusions()` adds it only when someone asks for it. A catalog
+  // load or upgrade must never quietly constrain a school that is still
+  // supplying its conflicts.
+  markSemesterCourses(courses);
   return courses;
+}
+
+/**
+ * The courses the school runs for one semester rather than the whole year, and
+ * which semester each sits in.
+ *
+ * The school named these explicitly during the conflict review: ENGL 85 is fall
+ * and ENGL C1000 is spring, so the two occupy one schedule grid between them.
+ * A fall and a spring course may share a cell, so an F/S pair can be timetabled
+ * into one teacher's column where two year courses could not.
+ */
+const SEMESTER_CODES: Record<string, "F" | "S"> = {
+  GOVTECON: "F",
+  GVFIN: "F",
+  HEALTH: "F",
+  ETHNIC: "F",
+  DRIVER: "F",
+  CCS100: "F",
+  ENGL85: "F",
+  ENGL1000: "S",
+};
+
+export function markSemesterCourses(courses: Course[]): void {
+  for (const course of courses) {
+    const term = SEMESTER_CODES[course.code.trim().toUpperCase()];
+    if (term) course.term = term;
+  }
 }
 
 /**
@@ -156,8 +214,46 @@ export function applyDefaultExclusions(courses: Course[]): number {
   return added;
 }
 
+/**
+ * Bring a save up to the shipped catalog: add the courses it is missing, keep
+ * everything it already has, and stamp the new version.
+ *
+ * Matching is by code, so a course the school added by hand under the same code
+ * is left alone rather than duplicated. Conflicts on the new rows are wired to
+ * existing courses by id, so the grade English blocks connect to the real rows.
+ */
+export function upgradeCatalogCourses(data: PlannerData): { data: PlannerData; added: Course[] } {
+  const periodIds = data.settings.periods.filter((period) => period.enabled).map((period) => period.id);
+  const present = new Set(data.courses.map((course) => course.code.trim().toUpperCase()));
+  const added = createCatalogCourses(periodIds)
+    .filter((course) => !present.has(course.code.trim().toUpperCase()))
+    // An upgrade must not impose the shipped baseline matrix on a school that
+    // keeps its own, and must not demand a column for a course nobody teaches
+    // yet. Both stay at zero until someone assigns staff or adds conflicts.
+    .map((course) => ({ ...course, conflicts: [], sections: 0 }));
+  return {
+    data: {
+      ...data,
+      courses: added.length ? sanitizeCourses([...data.courses, ...added]) : data.courses,
+      meta: { ...data.meta, catalogVersion: CATALOG_VERSION },
+    },
+    added,
+  };
+}
+
 /** Bump when the shipped catalog changes materially, so old saves can upgrade. */
-export const CATALOG_VERSION = 1;
+export const CATALOG_VERSION = 3;
 
 /** Number of courses in the shipped catalog, handy for the UI and tests. */
 export const CATALOG_SIZE = ENTRIES.length;
+
+/**
+ * How many shipped courses are missing from a planner, matched by code.
+ *
+ * Used to warn when the open planner is not the shipped school — typically an
+ * old 36-course save made by a build that stamped the current catalog version.
+ */
+export function missingCatalogCount(courses: Course[]): number {
+  const present = new Set(courses.map((course) => course.code.trim().toUpperCase()));
+  return ENTRIES.reduce((missing, [code]) => (present.has(code.toUpperCase()) ? missing : missing + 1), 0);
+}

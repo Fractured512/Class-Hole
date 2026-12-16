@@ -3,7 +3,15 @@ import { Trash2 } from "lucide-react";
 import type { Issue } from "../lib/rules";
 import type { Course, PlannerData } from "../lib/types";
 import { formatTime, timeRange } from "../lib/time";
-import { activePeriods, COLOR_KEYS, COLOR_LABELS, DEPARTMENTS } from "../lib/types";
+import {
+  activePeriods,
+  COLOR_KEYS,
+  COLOR_LABELS,
+  DEPARTMENTS,
+  TERM_LABEL,
+  TERMS,
+} from "../lib/types";
+import { MAX_SHARE_WITH, overrideIsPinned } from "../lib/conflicts";
 import { Field, Modal, toneClass } from "./ui";
 
 function newId(): string {
@@ -20,10 +28,13 @@ function blankCourse(data: PlannerData): Course {
     periods: activePeriods(data).slice(0, 3).map((period) => period.id),
     staff: [],
     conflicts: [],
+    allowedWith: [],
     grades: [data.settings.grades[0] ?? 9],
     sections: 1,
     pinnedPeriod: null,
     estimates: {},
+    term: "Y",
+    shareWith: [],
     notes: "",
   };
 }
@@ -60,9 +71,16 @@ export function CourseEditor({
     setResult(null);
   }, [open, sessionKey, course, data]);
 
-  const toggle = (key: "periods" | "staff" | "grades" | "conflicts", value: string | number) => {
+  const toggle = (
+    key: "periods" | "staff" | "grades" | "conflicts" | "allowedWith" | "shareWith",
+    value: string | number,
+  ) => {
     setDraft((current) => {
-      const list = current[key] as (string | number)[];
+      /**
+       * `allowedWith` is absent from courses saved before overrides existed, so
+       * never assume the array is there.
+       */
+      const list = (current[key] ?? []) as (string | number)[];
       const next = list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
       return { ...current, [key]: next } as Course;
     });
@@ -164,6 +182,24 @@ export function CourseEditor({
               setDraft({ ...draft, sections: Math.max(1, Number(event.target.value) || 1) })
             }
           />
+        </Field>
+        <Field
+          label="Term"
+          htmlFor="ce-term"
+          hint="A fall and a spring course never meet at once: they can share one teacher's cell, or share a column under different teachers. Year courses meet all year and cannot share."
+        >
+          <select
+            id="ce-term"
+            className="select"
+            value={draft.term}
+            onChange={(event) => setDraft({ ...draft, term: event.target.value as Course["term"] })}
+          >
+            {TERMS.map((term) => (
+              <option key={term} value={term}>
+                {TERM_LABEL[term]} ({term})
+              </option>
+            ))}
+          </select>
         </Field>
         <div className="full">
           <Field
@@ -296,27 +332,108 @@ export function CourseEditor({
         <div className="full">
           <Field
             label="Cannot share a column with"
-            hint="Conflicts are symmetrical. Ticking a course here also ticks this course on that course's record."
+            hint="Conflicts are symmetrical: ticking a course here also ticks this course on that course's record. Every row has an override switch — grey until the pair is a conflict. An override lets you put the pair in one column by hand, which is the right tool when the reason is something this program cannot know. The builder will not pair them on its own until you lock a class on each side; then the pairing is your decision and it is kept."
           >
             <div className="check-grid courses">
               {data.courses
                 .filter((item) => item.id !== draft.id)
-                .map((item) => (
-                  <label key={item.id} className="check">
-                    <input
-                      type="checkbox"
-                      checked={draft.conflicts.includes(item.id)}
-                      onChange={() => toggle("conflicts", item.id)}
-                    />
-                    <span>
-                      {item.code} · {item.name}
-                    </span>
-                  </label>
-                ))}
+                .map((item) => {
+                  const conflicting = draft.conflicts.includes(item.id);
+                  const allowed = conflicting && (draft.allowedWith ?? []).includes(item.id);
+                  /**
+                   * An override without a lock on both courses is dropped on the
+                   * next build and never written to storage, so say so in the row
+                   * instead of letting it look permanent.
+                   */
+                  const pinned = allowed && overrideIsPinned(data.placements, draft.id, item.id);
+                  return (
+                    <label key={item.id} className={`check conflict-row${conflicting ? " is-conflict" : ""}`}>
+                      <input
+                        type="checkbox"
+                        checked={conflicting}
+                        onChange={() => toggle("conflicts", item.id)}
+                      />
+                      <span className="conflict-row-body">
+                        {item.code} · {item.name}
+                        {conflicting ? (
+                          <span className={`conflict-row-note${allowed && !pinned ? " is-loose" : ""}`}>
+                            {!allowed
+                              ? "kept apart"
+                              : pinned
+                                ? "override on · may share a column"
+                                : "override on · you place this by hand — lock both classes to let the builder pair them"}
+                          </span>
+                        ) : null}
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={conflicting && allowed}
+                        disabled={!conflicting}
+                        aria-label={
+                          conflicting
+                            ? `${allowed ? "Remove override" : "Override"}: ${item.code} may share a column with ${draft.code || "this course"}`
+                            : `${item.code} is not a conflict yet; tick it to allow an override`
+                        }
+                        className={`override-switch${allowed ? " is-on" : ""}`}
+                        title={
+                          !conflicting
+                            ? "Tick this course as a conflict first. Then this switch can let the pair share a column."
+                            : allowed
+                              ? "Override on: you may put this pair in one column by hand. The builder will not pair them for you until both classes are locked."
+                              : "Allow this pair to share a column when you place them by hand."
+                        }
+                        onClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          if (conflicting) toggle("allowedWith", item.id);
+                        }}
+                      >
+                        <span className="override-switch-knob" />
+                      </button>
+                    </label>
+                  );
+                })}
               {data.courses.length <= 1 ? (
                 <span className="empty-mini">Add more courses to set conflict rules.</span>
               ) : null}
             </div>
+          </Field>
+        </div>
+        <div className="full">
+          <Field
+            label="Must share a column with"
+            hint={`Optional. Up to ${MAX_SHARE_WITH} courses. Meeting 1 goes in a column with partner meeting 1, meeting 2 with partner meeting 2, and so on. Two courses with the same number of meetings (2 or more) can then run opposite each other: every student takes one section of each, in different columns, so nobody is double-booked.`}
+          >
+            <div className="check-grid courses">
+              {data.courses
+                .filter((item) => item.id !== draft.id)
+                .map((item) => {
+                  const checked = draft.shareWith.includes(item.id);
+                  const atLimit = !checked && draft.shareWith.length >= MAX_SHARE_WITH;
+                  return (
+                    <label key={item.id} className={`check${atLimit ? " is-blocked" : ""}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={atLimit}
+                        onChange={() => toggle("shareWith", item.id)}
+                      />
+                      <span>
+                        {item.code} · {item.name}
+                      </span>
+                    </label>
+                  );
+                })}
+              {data.courses.length <= 1 ? (
+                <span className="empty-mini">Add more courses to share a column.</span>
+              ) : null}
+            </div>
+            <p className="field-hint" style={{ marginTop: 6 }}>
+              {draft.shareWith.length} of {MAX_SHARE_WITH} selected. This link is one-way: the other course does not
+              have to follow this one. With one meeting each, the two courses are alternatives in that slot — a
+              student can take one or the other, not both.
+            </p>
           </Field>
         </div>
       </div>

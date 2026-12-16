@@ -1,4 +1,4 @@
-import type { Course, Period, PlannerData, Snapshot, Teacher } from "./types";
+import type { Course, Period, Placement, PlannerData, Snapshot, Teacher } from "./types";
 import { COLOR_KEYS, DEPARTMENT_COLORS, type ColorKey } from "./types";
 import { generateSchedule } from "./solver";
 import { CATALOG_VERSION, createCatalogCourses } from "./catalog";
@@ -18,7 +18,7 @@ const TIMES: [string, string][] = [
 
 const periods: Period[] = TIMES.map(([start, end], index) => ({
   id: `p${index}`,
-  label: `Period ${index}`,
+  label: `Period ${index + 1}`,
   start,
   end,
   enabled: index <= 6,
@@ -142,6 +142,8 @@ const courses: Course[] = seeds.map((seed, index) => ({
   // makes the per-column totals land on the grade's enrolment.
   estimates: Object.fromEntries(seed.grades.map((grade) => [String(grade), DEMO_ENROLLMENT[grade] ?? 0])),
   notes: "",
+  term: "Y",
+  shareWith: [],
   color: colorFor(seed.department, index),
   ...seed,
   conflicts: [...(conflictMap.get(seed.id) ?? [])].filter((id) => seeds.some((item) => item.id === id)),
@@ -207,9 +209,239 @@ export function createEmptyData(): PlannerData {
 }
 
 /**
- * The planner a new install starts with: the school's real course catalog, no
- * staff and no placements yet. Teachers and rooms are school-specific, so the
- * first visit is "add your staff", not a pre-built timetable.
+ * The school's default staff roster.
+ *
+ * Names are placeholders on purpose: the school renames them on the Staff tab.
+ * What matters here is the shape of the timetable — fourteen people, each with
+ * a subject, and the courses they are expected to teach.
+ */
+const DEFAULT_TEACHERS: Teacher[] = [
+  { id: "t-shop", name: "Shop Teacher", department: "Shop", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-art", name: "Art Teacher", department: "Art", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-history", name: "History Teacher", department: "History", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-spanish", name: "Spanish Teacher", department: "World Languages", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-english", name: "English Teacher", department: "English", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-english2", name: "English Teacher 2", department: "English", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-jhhistory", name: "JH History Teacher", department: "History", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-science", name: "Science Teacher", department: "Science", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-ag", name: "Ag. Teacher", department: "Agriculture", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-jhmath", name: "JH Math Teacher", department: "Math", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-math", name: "Math Teacher", department: "Math", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-math2", name: "Math Teacher 2", department: "Math", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-pe", name: "PE Teacher", department: "PE", maxLoad: 6, unavailable: [], prepPins: [] },
+  { id: "t-sped", name: "SpEd Teacher", department: "Special Education", maxLoad: 6, unavailable: [], prepPins: [] },
+];
+
+/** Ids of the placeholder roster the shipped school opens with. */
+export function shippedTeacherIds(): Set<string> {
+  return new Set(DEFAULT_TEACHERS.map((teacher) => teacher.id));
+}
+
+/**
+ * Who can teach what, by catalog code. A course listed for two teachers is
+ * listed twice here; the number of sections it actually runs is in
+ * `DEFAULT_SECTIONS`, so co-listed courses become two meetings rather than one
+ * meeting with two names on it.
+ */
+const DEFAULT_STAFFING: Record<string, string[]> = {
+  WOOD: ["t-shop"],
+  SHOP: ["t-shop"],
+  JHDES: ["t-shop"],
+  EARTH: ["t-art"],
+  ARTS: ["t-art"],
+  SCI7: ["t-art"],
+  CERAM: ["t-art"],
+  ISTEST: ["t-history"],
+  USHIST: ["t-history"],
+  WHIST: ["t-history"],
+  GVFIN: ["t-history", "t-sped"],
+  DEAN: ["t-history"],
+  ELDDE: ["t-history"],
+  SPAN1: ["t-spanish"],
+  SPAN2: ["t-spanish"],
+  SPANNAT: ["t-spanish"],
+  ENG9: ["t-english"],
+  ENG10: ["t-english"],
+  ENG11: ["t-english"],
+  ENG12: ["t-english"],
+  DRIVER: ["t-english"],
+  CCS100: ["t-english"],
+  ENGL85: ["t-english2"],
+  ENGL1000: ["t-english2"],
+  ENG7: ["t-english2"],
+  ENG8: ["t-english2"],
+  SEM: ["t-english2"],
+  WLAB: ["t-english2"],
+  HIST7: ["t-jhhistory"],
+  HIST8: ["t-jhhistory"],
+  JHELDL: ["t-jhhistory"],
+  JHELDH: ["t-jhhistory"],
+  HSELDL: ["t-jhhistory"],
+  ETHNIC: ["t-jhhistory"],
+  BIO: ["t-science"],
+  CHEM: ["t-science"],
+  HEALTH: ["t-science"],
+  WLECO: ["t-science"],
+  SCI8: ["t-science"],
+  AGSCI1: ["t-ag"],
+  AGBIO: ["t-ag"],
+  AGCHEM: ["t-ag"],
+  ADVAG: ["t-ag"],
+  HSLEAD: ["t-ag"],
+  JHLEAD: ["t-ag"],
+  MATH7: ["t-jhmath"],
+  MATH8: ["t-jhmath"],
+  MSUP7: ["t-jhmath"],
+  BEYOND: ["t-jhmath"],
+  HSELDH: ["t-jhhistory", "t-jhmath"],
+  HSMATH: ["t-jhmath", "t-math", "t-math2"],
+  STATS: ["t-math"],
+  GEOM: ["t-math"],
+  GEOSUP: ["t-math"],
+  ALG2: ["t-math2"],
+  ALG1: ["t-math2"],
+  ALGSUP: ["t-math2"],
+  MSUP8: ["t-math2"],
+  PE: ["t-pe"],
+  ADTOSA: ["t-pe"],
+  JHPE: ["t-pe"],
+  IEP: ["t-sped"],
+  HSSKILL: ["t-sped"],
+  JHSKILL: ["t-sped"],
+  PREALG: ["t-sped"],
+  HSENG: ["t-sped"],
+};
+
+/** Meetings per course in the default timetable. Anything absent runs once. */
+const DEFAULT_SECTIONS: Record<string, number> = {
+  // Exactly the meetings the school's chart lists. "x N" means N meetings; a
+  // course named under two teachers is one course they are both eligible to
+  // teach, not two meetings — the same rule for HS Math Support, which is named
+  // under three. No extra classes are added or removed to make the numbers fit.
+  WOOD: 4,
+  ARTS: 3,
+  PE: 3,
+  JHPE: 2,
+  GEOM: 2,
+  GEOSUP: 2,
+  // Duty blocks (TOSA, dean, testing support) meet once as nominal blocks. They
+  // carry no grades on purpose — nobody takes them — and `structuralIssues`
+  // exempts the non-student department from the grade rule rather than inventing
+  // a grade that would inflate some column's coverage.
+  ISTEST: 1,
+  DEAN: 1,
+  ELDDE: 1,
+  ADTOSA: 1,
+  IEP: 1,
+};
+
+/**
+ * The default timetable, frozen at the moment it was generated and audited.
+ *
+ * It is stored rather than solved on first run: a new install should open on a
+ * working grid instantly, not after a search. Regenerate it with
+ * `bun run scripts/default-grid.ts` after changing the roster or staffing.
+ */
+const DEFAULT_PLACEMENTS: Array<Omit<Placement, "id">> = [
+  { courseId: "c-hslead", teacherId: "t-ag", periodId: "p0", section: 1 },
+  { courseId: "c-arts", teacherId: "t-art", periodId: "p0", section: 1 },
+  { courseId: "c-eng7", teacherId: "t-english2", periodId: "p0", section: 1 },
+  { courseId: "c-ushist", teacherId: "t-history", periodId: "p0", section: 1 },
+  { courseId: "c-hseldl", teacherId: "t-jhhistory", periodId: "p0", section: 1 },
+  { courseId: "c-beyond", teacherId: "t-jhmath", periodId: "p0", section: 1 },
+  { courseId: "c-geom", teacherId: "t-math", periodId: "p0", section: 1 },
+  { courseId: "c-alg2", teacherId: "t-math2", periodId: "p0", section: 1 },
+  { courseId: "c-pe", teacherId: "t-pe", periodId: "p0", section: 1 },
+  { courseId: "c-sci8", teacherId: "t-science", periodId: "p0", section: 1 },
+  { courseId: "c-span1", teacherId: "t-spanish", periodId: "p0", section: 1 },
+  { courseId: "c-advag", teacherId: "t-ag", periodId: "p1", section: 1 },
+  { courseId: "c-ceram", teacherId: "t-art", periodId: "p1", section: 1 },
+  { courseId: "c-eng11", teacherId: "t-english", periodId: "p1", section: 1 },
+  { courseId: "c-engl1000", teacherId: "t-english2", periodId: "p1", section: 1 },
+  { courseId: "c-whist", teacherId: "t-history", periodId: "p1", section: 1 },
+  { courseId: "c-jheldl", teacherId: "t-jhhistory", periodId: "p1", section: 1 },
+  { courseId: "c-algsup", teacherId: "t-math2", periodId: "p1", section: 1 },
+  { courseId: "c-adtosa", teacherId: "t-pe", periodId: "p1", section: 1 },
+  { courseId: "c-wleco", teacherId: "t-science", periodId: "p1", section: 1 },
+  { courseId: "c-shop", teacherId: "t-shop", periodId: "p1", section: 1 },
+  { courseId: "c-hseng", teacherId: "t-sped", periodId: "p1", section: 1 },
+  { courseId: "c-jhlead", teacherId: "t-ag", periodId: "p2", section: 1 },
+  { courseId: "c-sci7", teacherId: "t-art", periodId: "p2", section: 1 },
+  { courseId: "c-ccs100", teacherId: "t-english", periodId: "p2", section: 1 },
+  { courseId: "c-driver", teacherId: "t-english", periodId: "p2", section: 1 },
+  { courseId: "c-istest", teacherId: "t-history", periodId: "p2", section: 1 },
+  { courseId: "c-ethnic", teacherId: "t-jhhistory", periodId: "p2", section: 1 },
+  { courseId: "c-geom", teacherId: "t-math", periodId: "p2", section: 2 },
+  { courseId: "c-health", teacherId: "t-science", periodId: "p2", section: 1 },
+  { courseId: "c-wood", teacherId: "t-shop", periodId: "p2", section: 1 },
+  { courseId: "c-gvfin", teacherId: "t-sped", periodId: "p2", section: 1 },
+  { courseId: "c-earth", teacherId: "t-art", periodId: "p3", section: 1 },
+  { courseId: "c-eng12", teacherId: "t-english", periodId: "p3", section: 1 },
+  { courseId: "c-engl85", teacherId: "t-english2", periodId: "p3", section: 1 },
+  { courseId: "c-dean", teacherId: "t-history", periodId: "p3", section: 1 },
+  { courseId: "c-math8", teacherId: "t-jhmath", periodId: "p3", section: 1 },
+  { courseId: "c-alg1", teacherId: "t-math2", periodId: "p3", section: 1 },
+  { courseId: "c-pe", teacherId: "t-pe", periodId: "p3", section: 2 },
+  { courseId: "c-chem", teacherId: "t-science", periodId: "p3", section: 1 },
+  { courseId: "c-jhdes", teacherId: "t-shop", periodId: "p3", section: 1 },
+  { courseId: "c-span2", teacherId: "t-spanish", periodId: "p3", section: 1 },
+  { courseId: "c-jhskill", teacherId: "t-sped", periodId: "p3", section: 1 },
+  { courseId: "c-agchem", teacherId: "t-ag", periodId: "p4", section: 1 },
+  { courseId: "c-eng9", teacherId: "t-english", periodId: "p4", section: 1 },
+  { courseId: "c-eng8", teacherId: "t-english2", periodId: "p4", section: 1 },
+  { courseId: "c-hist7", teacherId: "t-jhhistory", periodId: "p4", section: 1 },
+  { courseId: "c-msup7", teacherId: "t-jhmath", periodId: "p4", section: 1 },
+  { courseId: "c-stats", teacherId: "t-math", periodId: "p4", section: 1 },
+  { courseId: "c-hsmath", teacherId: "t-math2", periodId: "p4", section: 1 },
+  { courseId: "c-jhpe", teacherId: "t-pe", periodId: "p4", section: 1 },
+  { courseId: "c-wood", teacherId: "t-shop", periodId: "p4", section: 2 },
+  { courseId: "c-spannat", teacherId: "t-spanish", periodId: "p4", section: 1 },
+  { courseId: "c-prealg", teacherId: "t-sped", periodId: "p4", section: 1 },
+  { courseId: "c-agbio", teacherId: "t-ag", periodId: "p5", section: 1 },
+  { courseId: "c-arts", teacherId: "t-art", periodId: "p5", section: 2 },
+  { courseId: "c-sem", teacherId: "t-english2", periodId: "p5", section: 1 },
+  { courseId: "c-jheldh", teacherId: "t-jhhistory", periodId: "p5", section: 1 },
+  { courseId: "c-hseldh", teacherId: "t-jhmath", periodId: "p5", section: 1 },
+  { courseId: "c-geosup", teacherId: "t-math", periodId: "p5", section: 1 },
+  { courseId: "c-msup8", teacherId: "t-math2", periodId: "p5", section: 1 },
+  { courseId: "c-pe", teacherId: "t-pe", periodId: "p5", section: 3 },
+  { courseId: "c-wood", teacherId: "t-shop", periodId: "p5", section: 3 },
+  { courseId: "c-iep", teacherId: "t-sped", periodId: "p5", section: 1 },
+  { courseId: "c-agsci1", teacherId: "t-ag", periodId: "p6", section: 1 },
+  { courseId: "c-arts", teacherId: "t-art", periodId: "p6", section: 3 },
+  { courseId: "c-eng10", teacherId: "t-english", periodId: "p6", section: 1 },
+  { courseId: "c-wlab", teacherId: "t-english2", periodId: "p6", section: 1 },
+  { courseId: "c-eldde", teacherId: "t-history", periodId: "p6", section: 1 },
+  { courseId: "c-hist8", teacherId: "t-jhhistory", periodId: "p6", section: 1 },
+  { courseId: "c-math7", teacherId: "t-jhmath", periodId: "p6", section: 1 },
+  { courseId: "c-geosup", teacherId: "t-math", periodId: "p6", section: 2 },
+  { courseId: "c-jhpe", teacherId: "t-pe", periodId: "p6", section: 2 },
+  { courseId: "c-bio", teacherId: "t-science", periodId: "p6", section: 1 },
+  { courseId: "c-wood", teacherId: "t-shop", periodId: "p6", section: 4 },
+  { courseId: "c-hsskill", teacherId: "t-sped", periodId: "p6", section: 1 },
+];
+
+function defaultPlacements(periodIds: string[]): Placement[] {
+  const allowed = new Set(periodIds);
+  return DEFAULT_PLACEMENTS.filter((placement) => allowed.has(placement.periodId)).map(
+    (placement, index) => ({ ...placement, id: `pl-default-${index}` }),
+  );
+}
+
+/**
+ * Catalogue courses the default school does not run. They stay in the catalogue
+ * so they can be scheduled later, but starting with nine classes nobody can
+ * teach would greet a new install with a wall of rule breaks.
+ */
+function defaultSections(code: string, staff: string[]): number {
+  if (staff.length === 0) return 0;
+  return DEFAULT_SECTIONS[code] ?? 1;
+}
+
+/**
+ * The planner a new install starts with: the school's catalog, the default
+ * fourteen-teacher roster with their courses, and a working timetable frozen at
+ * `DEFAULT_PLACEMENTS`. Names are placeholders to rename on the Staff tab.
  *
  * `createDemoData()` stays available as the small worked example behind
  * "Load the demo school".
@@ -230,9 +462,19 @@ export function createSchoolData(): PlannerData {
       enrollment: {},
       showEnrollmentTotals: false,
     },
-    teachers: [],
-    courses: createCatalogCourses(periodIds),
-    placements: [],
+    teachers: DEFAULT_TEACHERS.map((teacher) => ({ ...teacher })),
+    courses: createCatalogCourses(periodIds).map((course) => {
+      const staff = DEFAULT_STAFFING[course.code] ?? [];
+      return {
+        ...course,
+        staff,
+        sections: defaultSections(course.code, staff),
+        // The chart runs Careers in spring and Driver Education in fall, so the
+        // two share one teacher's cell for the year.
+        term: course.code === "CCS100" ? "S" : course.term,
+      };
+    }),
+    placements: defaultPlacements(periodIds),
     snapshots: [],
     meta: { updatedAt: new Date().toISOString(), nextRun: 1, catalogVersion: CATALOG_VERSION },
   };

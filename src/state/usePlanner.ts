@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createDemoData, createSchoolData, isUntouchedDemo } from "../lib/demo";
-import { applyDefaultExclusions as applyShippedExclusions, CATALOG_VERSION, createCatalogCourses } from "../lib/catalog";
+import { createDemoData, createSchoolData } from "../lib/demo";
+import { dropLooseOverrides, sanitizeCourses } from "../lib/conflicts";
+import {
+  addAllowedPairData,
+  addConflictPairsData,
+  removeAllowedPairData,
+} from "../lib/allowed-pairs";
+import { createCatalogCourses } from "../lib/catalog";
 import { auditSchedule, checkPlacement, type Draft, type Issue } from "../lib/rules";
+import { oppositeTerms } from "../lib/types";
 import { generateSchedule, type SolveResult } from "../lib/solver";
 import { loadPlannerData, savePlannerData, savePlannerDataSync } from "../lib/storage";
+import { clearDefaults, type Cleared } from "../lib/reset";
+import { planStartup, pruneDangling } from "../lib/startup";
 import type { Course, Placement, PlannerData, Settings, Snapshot, Teacher } from "../lib/types";
 
 export type SaveStatus = "loading" | "saving" | "saved" | "error";
@@ -41,28 +50,63 @@ export interface PlannerApi {
   place: (draft: Draft) => PlaceResult;
   move: (placementId: string, teacherId: string, periodId: string) => PlaceResult;
   remove: (placementId: string) => void;
+  /** Keep this exact class, teacher and column through the next rebuild. */
+  toggleLock: (placementId: string) => boolean;
+  unlockAll: () => number;
   clearGrid: () => void;
   saveCourse: (course: Course) => Issue[];
+  /**
+   * Let two conflicting courses share a column. The conflict stays recorded, so
+   * the exception is visible and can be undone with `disallowPair`.
+   */
+  allowPair: (courseIdA: string, courseIdB: string) => void;
+  disallowPair: (courseIdA: string, courseIdB: string) => void;
   deleteCourse: (courseId: string) => void;
   saveTeacher: (teacher: Teacher) => void;
   deleteTeacher: (teacherId: string) => void;
   saveSettings: (settings: Settings) => void;
   generate: () => SolveResult;
   applyGenerated: (result: SolveResult) => Snapshot;
+  /**
+   * Show a generated layout without filing it as a saved version. Used when the
+   * user flips through alternatives and only wants to keep the one they like.
+   */
+  applyLayout: (result: SolveResult) => void;
   saveCurrent: (name?: string) => Snapshot | null;
-  restoreSnapshot: (snapshotId: string) => void;
+  restoreSnapshot: (snapshotId: string) => { dropped: number };
   deleteSnapshot: (snapshotId: string) => void;
   renameSnapshot: (snapshotId: string, name: string) => void;
-  importData: (data: PlannerData) => void;
+  importData: (data: PlannerData) => { dropped: number };
   resetDemo: () => void;
+  /** Open the shipped school, keeping the current grid as a saved version. */
+  openShippedSchool: () => Snapshot | null;
   /** Merge the shipped catalog into this planner. Returns how many were added. */
   loadCatalog: () => number;
-  /** Union the shipped exclusion list into this planner. Returns pairs added. */
-  applyShippedExclusions: () => number;
+  /** Add explicit conflict pairs by code. Returns how many pairs were added. */
+  addConflictPairs: (pairs: [string, string][]) => number;
+  /** Remove every course conflict. Returns how many pairs were cleared. */
+  clearAllConflicts: () => number;
+  /**
+   * Permanently allow two conflicting courses to share a column: the conflict
+   * edge is removed on both courses and the decision is saved in
+   * `meta.allowedPairs` (unless it is one of the school's shipped corrections).
+   */
+  addAllowedPair: (courseIdA: string, courseIdB: string) => void;
+  /** Take an allowance back, so the pair conflicts again. */
+  removeAllowedPair: (courseIdA: string, courseIdB: string) => void;
+  /** True when this load opened a fresh shipped school (first visit or ?fresh=1). */
+  firstOpen: boolean;
+  /** Stop the setup wizard from opening automatically on later loads. */
+  markSetupComplete: () => void;
+  /**
+   * Remove the rows this build ships — placeholder staff, catalog courses and
+   * the starting conflict matrix — leaving anything a person added. This is the
+   * "truly fresh start" action.
+   */
+  resetDefaults: (picks: { teachers: boolean; courses: boolean; conflicts: boolean }) => Cleared;
   /** Set when a saved planner predates the school catalog. Cleared once shown. */
   catalogNotice: string | null;
   clearCatalogNotice: () => void;
-  clearAll: () => void;
 }
 
 export function usePlanner(): PlannerApi {
@@ -72,34 +116,24 @@ export function usePlanner(): PlannerApi {
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
   const [canUndo, setCanUndo] = useState(false);
   const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
+  const [firstOpen, setFirstOpen] = useState(false);
   const past = useRef<Placement[][]>([]);
   const dataRef = useRef(data);
   dataRef.current = data;
 
   useEffect(() => {
     let alive = true;
+    // `?fresh=1` ignores the saved planner: a way out of a stale or wrong copy,
+    // and a URL that no cached page can answer.
+    const forceFresh =
+      typeof location !== "undefined" && new URLSearchParams(location.search).has("fresh");
     loadPlannerData().then((stored) => {
       if (!alive) return;
-      if (stored && stored.meta.catalogVersion !== CATALOG_VERSION) {
-        if (isUntouchedDemo(stored)) {
-          // The app used to open on the 36-course example. Nothing of the user's
-          // is in it, so opening on the school catalog instead is what they
-          // expect; the next autosave stores the upgrade.
-          const fresh = createSchoolData();
-          dataRef.current = fresh;
-          setData(fresh);
-          setHydrated(true);
-          return;
-        }
-        setCatalogNotice(
-          "This planner was saved before the school catalog. Use Export ▾ → Add the school's course catalog to load all " +
-            "82 courses; nothing you have edited is overwritten.",
-        );
-      }
-      if (stored) {
-        dataRef.current = stored;
-        setData(stored);
-      }
+      const plan = planStartup(stored, forceFresh);
+      dataRef.current = plan.data;
+      setData(plan.data);
+      setFirstOpen(plan.firstOpen);
+      if (plan.notice) setCatalogNotice(plan.notice);
       setHydrated(true);
     });
     return () => {
@@ -190,11 +224,22 @@ export function usePlanner(): PlannerApi {
       const current = dataRef.current;
       const issues = checkPlacement(current, draft);
       if (issues.length) return { ok: false, issues };
-      const takenAtCell = current.placements.some(
+      /**
+       * A cell holds one class, or one fall and one spring class. This mirrors
+       * the same rule in `checkPlacement`; keeping the old "one class per cell"
+       * guard here would silently reject the fall/spring pair the rule engine
+       * had just approved.
+       */
+      const course = current.courses.find((item) => item.id === draft.courseId);
+      const mates = current.placements.filter(
         (placement) =>
           placement.periodId === draft.periodId && placement.teacherId === draft.teacherId,
       );
-      if (takenAtCell) {
+      const clash = mates.find((placement) => {
+        const other = current.courses.find((item) => item.id === placement.courseId);
+        return !course || !other || !oppositeTerms(course.term, other.term);
+      });
+      if (clash || mates.length >= 2) {
         return {
           ok: false,
           issues: [
@@ -202,13 +247,13 @@ export function usePlanner(): PlannerApi {
               key: "cell-taken",
               kind: "Cell occupied",
               title: "That cell already holds a class",
-              detail: "Remove or move the existing class before adding another one to this cell.",
+              detail:
+                "A cell holds one class, or a fall class and a spring class. Remove or move the existing class, or change one course's term so the two do not overlap.",
               courseIds: [draft.courseId],
             },
           ],
         };
       }
-      const course = current.courses.find((item) => item.id === draft.courseId);
       let section = draft.section;
       if (course && course.sections > 1) {
         const used = new Set(
@@ -225,6 +270,7 @@ export function usePlanner(): PlannerApi {
         teacherId: draft.teacherId,
         periodId: draft.periodId,
         section,
+        locked: false,
       };
       remember();
       commit({
@@ -261,12 +307,18 @@ export function usePlanner(): PlannerApi {
         existing.id,
       );
       if (existing.periodId !== periodId || existing.teacherId !== teacherId) {
-        const collision = current.placements.some(
+        const moving = current.courses.find((item) => item.id === existing.courseId);
+        const mates = current.placements.filter(
           (placement) =>
             placement.id !== placementId &&
             placement.periodId === periodId &&
             placement.teacherId === teacherId,
         );
+        const collision =
+          mates.some((placement) => {
+            const other = current.courses.find((item) => item.id === placement.courseId);
+            return !moving || !other || !oppositeTerms(moving.term, other.term);
+          }) || mates.length >= 2;
         if (collision && issues.length === 0) {
           issues.push({
             key: "cell-taken",
@@ -300,12 +352,78 @@ export function usePlanner(): PlannerApi {
     [commit, remember],
   );
 
+  const toggleLock = useCallback(
+    (placementId: string): boolean => {
+      const current = dataRef.current;
+      const placement = current.placements.find((item) => item.id === placementId);
+      if (!placement) return false;
+      remember();
+      const locked = !placement.locked;
+      commit({
+        ...current,
+        placements: current.placements.map((item) =>
+          item.id === placementId ? { ...item, locked } : item,
+        ),
+        meta: { ...current.meta, updatedAt: new Date().toISOString() },
+      });
+      return locked;
+    },
+    [commit, remember],
+  );
+
+  const unlockAll = useCallback((): number => {
+    const current = dataRef.current;
+    const count = current.placements.filter((placement) => placement.locked).length;
+    if (count === 0) return 0;
+    remember();
+    commit({
+      ...current,
+      placements: current.placements.map((placement) => ({ ...placement, locked: false })),
+    });
+    return count;
+  }, [commit, remember]);
+
   const clearGrid = useCallback(() => {
     const current = dataRef.current;
     if (current.placements.length === 0) return;
     remember();
     commit({ ...current, placements: [] });
   }, [commit, remember]);
+
+  const allowPair = useCallback(
+    (courseIdA: string, courseIdB: string) => {
+      if (courseIdA === courseIdB) return;
+      const current = dataRef.current;
+      const next = current.courses.map((course) => {
+        if (course.id !== courseIdA && course.id !== courseIdB) return course;
+        const other = course.id === courseIdA ? courseIdB : courseIdA;
+        return {
+          ...course,
+          allowedWith: [...new Set([...(course.allowedWith ?? []), other])],
+        };
+      });
+      remember();
+      commit({ ...current, courses: sanitizeCourses(next) });
+    },
+    [commit],
+  );
+
+  const disallowPair = useCallback(
+    (courseIdA: string, courseIdB: string) => {
+      const current = dataRef.current;
+      const next = current.courses.map((course) => {
+        if (course.id !== courseIdA && course.id !== courseIdB) return course;
+        const other = course.id === courseIdA ? courseIdB : courseIdA;
+        return {
+          ...course,
+          allowedWith: (course.allowedWith ?? []).filter((id) => id !== other),
+        };
+      });
+      remember();
+      commit({ ...current, courses: sanitizeCourses(next) });
+    },
+    [commit],
+  );
 
   const saveCourse = useCallback(
     (course: Course): Issue[] => {
@@ -329,16 +447,9 @@ export function usePlanner(): PlannerApi {
       } else {
         courses.push(course);
       }
-      for (const other of courses) {
-        if (other.id === course.id) continue;
-        const desired = course.conflicts.includes(other.id);
-        const has = other.conflicts.includes(course.id);
-        if (desired && !has) other.conflicts.push(course.id);
-        if (!desired && has) other.conflicts = other.conflicts.filter((id) => id !== course.id);
-      }
       const next: PlannerData = {
         ...current,
-        courses,
+        courses: sanitizeCourses(courses),
         meta: { ...current.meta, updatedAt: new Date().toISOString() },
       };
       commit(next);
@@ -424,9 +535,29 @@ export function usePlanner(): PlannerApi {
     [commit, remember],
   );
 
+  /**
+   * Overrides last one build. Before solving, drop every override that is not
+   * backed by locks on both courses, so an experiment on the last layout does
+   * not quietly rewrite the rules for this one.
+   */
+  const pruneOverrides = useCallback((): PlannerData => {
+    const current = dataRef.current;
+    const pruned = dropLooseOverrides(current);
+    const changed = pruned.courses.some(
+      (course, index) => (course.allowedWith?.length ?? 0) !== (current.courses[index].allowedWith?.length ?? 0),
+    );
+    if (!changed) return current;
+    const next = { ...pruned, courses: sanitizeCourses(pruned.courses) };
+    commit(next);
+    return next;
+  }, [commit]);
+
   const generate = useCallback(
-    (): SolveResult => generateSchedule(dataRef.current, dataRef.current.meta.nextRun),
-    [],
+    (): SolveResult => {
+      const data = pruneOverrides();
+      return generateSchedule(data, data.meta.nextRun);
+    },
+    [pruneOverrides],
   );
 
   const applyGenerated = useCallback(
@@ -454,6 +585,19 @@ export function usePlanner(): PlannerApi {
     [commit, remember],
   );
 
+  const applyLayout = useCallback(
+    (result: SolveResult): void => {
+      const current = pruneOverrides();
+      remember();
+      commit({
+        ...current,
+        placements: result.placements.map((placement) => ({ ...placement })),
+        meta: { nextRun: current.meta.nextRun + 1, updatedAt: new Date().toISOString() },
+      });
+    },
+    [commit, remember, pruneOverrides],
+  );
+
   const saveCurrent = useCallback(
     (name?: string): Snapshot | null => {
       const current = dataRef.current;
@@ -475,16 +619,25 @@ export function usePlanner(): PlannerApi {
   );
 
   const restoreSnapshot = useCallback(
-    (snapshotId: string) => {
+    (snapshotId: string): { dropped: number } => {
       const current = dataRef.current;
       const snapshot = current.snapshots.find((item) => item.id === snapshotId);
-      if (!snapshot) return;
-      remember();
-      commit({
+      if (!snapshot) return { dropped: 0 };
+      /*
+       * A version can be older than a course or teacher that has since been
+       * deleted. Restoring it wholesale would put classes back for things that
+       * no longer exist, so the impossible ones are left out.
+       */
+      const cleaned = pruneDangling({
         ...current,
         placements: snapshot.placements.map((placement) => ({ ...placement })),
+      });
+      remember();
+      commit({
+        ...cleaned.data,
         meta: { ...current.meta, updatedAt: new Date().toISOString() },
       });
+      return { dropped: cleaned.dropped };
     },
     [commit, remember],
   );
@@ -516,10 +669,21 @@ export function usePlanner(): PlannerApi {
   );
 
   const importData = useCallback(
-    (next: PlannerData) => {
+    (next: PlannerData): { dropped: number } => {
       past.current = [];
       setCanUndo(false);
-      commit({ ...next, meta: { ...next.meta, updatedAt: new Date().toISOString() } });
+      /**
+       * A file can reference courses, staff or periods that this planner does
+       * not have. Those classes cannot be drawn or checked, so they are dropped
+       * and counted rather than imported as ghosts.
+       */
+      const cleaned = pruneDangling({
+        ...next,
+        courses: sanitizeCourses(next.courses),
+        meta: { ...next.meta, updatedAt: new Date().toISOString() },
+      });
+      commit(cleaned.data);
+      return { dropped: cleaned.dropped };
     },
     [commit],
   );
@@ -530,15 +694,70 @@ export function usePlanner(): PlannerApi {
    * Add-only, so it cannot erase a conflict someone set by hand. Running it
    * twice changes nothing.
    */
-  const applyShippedExclusionsNow = useCallback(() => {
+  /**
+   * Add explicit conflict pairs, by catalog code, mirrored on both sides.
+   *
+   * This is how a batch chosen in the worksheet becomes real rules. It only adds
+   * — it never removes a conflict someone set — and it runs through
+   * `sanitizeCourses`, so the stored list stays canonical however it arrived.
+   */
+  const addConflictPairs = useCallback(
+    (pairs: [string, string][]) => {
+      const current = dataRef.current;
+      const result = addConflictPairsData(current, pairs);
+      if (result.added === 0) return 0;
+      remember();
+      commit(result.data);
+      return result.added;
+    },
+    [commit, remember],
+  );
+
+  /**
+   * Strip every course conflict, so the baseline can be replaced rather than
+   * untick eighty boxes. Pairs are counted once, hence the halving.
+   */
+  const clearAllConflicts = useCallback(() => {
     const current = dataRef.current;
-    const courses = current.courses.map((course) => ({ ...course, conflicts: [...course.conflicts] }));
-    const added = applyShippedExclusions(courses);
-    if (added === 0) return 0;
+    const total = current.courses.reduce((sum, course) => sum + course.conflicts.length, 0);
+    if (total === 0) return 0;
     remember();
-    commit({ ...current, courses, meta: { ...current.meta, updatedAt: new Date().toISOString() } });
-    return added / 2;
+    commit({
+      ...current,
+      courses: current.courses.map((course) => ({ ...course, conflicts: [] })),
+      meta: { ...current.meta, updatedAt: new Date().toISOString() },
+    });
+    return total / 2;
   }, [commit, remember]);
+
+  const addAllowedPair = useCallback(
+    (courseIdA: string, courseIdB: string) => {
+      const current = dataRef.current;
+      const next = addAllowedPairData(current, courseIdA, courseIdB);
+      if (next === current) return;
+      commit(next);
+    },
+    [commit],
+  );
+
+  const removeAllowedPair = useCallback(
+    (courseIdA: string, courseIdB: string) => {
+      const current = dataRef.current;
+      const next = removeAllowedPairData(current, courseIdA, courseIdB);
+      if (next === current) return;
+      commit(next);
+    },
+    [commit],
+  );
+
+  const markSetupComplete = useCallback(() => {
+    const current = dataRef.current;
+    if (current.meta.setupComplete) return;
+    commit({
+      ...current,
+      meta: { ...current.meta, setupComplete: true, updatedAt: new Date().toISOString() },
+    });
+  }, [commit]);
 
   /**
    * Add the school's catalog to whatever planner is already open.
@@ -554,9 +773,25 @@ export function usePlanner(): PlannerApi {
     const additions = createCatalogCourses(periodIds).filter((course) => !existing.has(course.code));
     if (additions.length === 0) return 0;
     remember();
-    commit({ ...current, courses: [...current.courses, ...additions] });
+    commit({
+      ...current,
+      courses: [...current.courses, ...additions],
+      meta: { ...current.meta, defaultsCleared: false },
+    });
     return additions.length;
   }, [commit, remember]);
+
+  const resetDefaults = useCallback(
+    (picks: { teachers: boolean; courses: boolean; conflicts: boolean }): Cleared => {
+      const current = dataRef.current;
+      const result = clearDefaults(current, picks);
+      if (result.data === current) return result;
+      remember();
+      commit(result.data);
+      return result;
+    },
+    [commit, remember],
+  );
 
   const resetDemo = useCallback(() => {
     past.current = [];
@@ -566,23 +801,27 @@ export function usePlanner(): PlannerApi {
   }, [commit]);
 
   /**
-   * Wipe the planner back to a blank slate: no staff, no classes, no versions.
-   * The school's catalog is kept, because it is reference data rather than
-   * work in progress — clearing it would force a re-entry after every reset.
+   * Replace the open planner with the shipped school. The current placements are
+   * kept as a version first, so "start fresh" is never a silent delete.
    */
-  const clearAll = useCallback(() => {
+  const openShippedSchool = useCallback(() => {
     past.current = [];
     setCanUndo(false);
     const current = dataRef.current;
-    const periodIds = current.settings.periods.filter((period) => period.enabled).map((period) => period.id);
-    commit({
-      ...current,
-      teachers: [],
-      courses: createCatalogCourses(periodIds),
-      placements: [],
-      snapshots: [],
-      meta: { nextRun: 1, updatedAt: new Date().toISOString() },
-    });
+    const kept: Snapshot | null =
+      current.placements.length || current.snapshots.length
+        ? {
+            id: `snap-fresh-${Date.now().toString(36)}`,
+            name: "Saved copy before opening the shipped school",
+            createdAt: new Date().toISOString(),
+            origin: "manual",
+            placements: current.placements,
+          }
+        : null;
+    const school = createSchoolData();
+    if (kept) school.snapshots = [kept, ...school.snapshots];
+    commit(school);
+    return kept;
   }, [commit]);
 
   return {
@@ -597,24 +836,35 @@ export function usePlanner(): PlannerApi {
     place,
     move,
     remove,
+    toggleLock,
+    unlockAll,
     clearGrid,
     saveCourse,
+    allowPair,
+    disallowPair,
     deleteCourse,
     saveTeacher,
     deleteTeacher,
     saveSettings,
+    resetDefaults,
     generate,
     applyGenerated,
+    applyLayout,
     saveCurrent,
     restoreSnapshot,
     deleteSnapshot,
     renameSnapshot,
     importData,
     resetDemo,
+    openShippedSchool,
     loadCatalog,
-    applyShippedExclusions: applyShippedExclusionsNow,
+    addConflictPairs,
+    clearAllConflicts,
+    addAllowedPair,
+    removeAllowedPair,
+    firstOpen,
+    markSetupComplete,
     catalogNotice,
     clearCatalogNotice: () => setCatalogNotice(null),
-    clearAll,
   };
 }

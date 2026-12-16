@@ -1,3 +1,4 @@
+import { dropLooseOverrides, sanitizeCourses } from "./conflicts";
 import type { PlannerData } from "./types";
 
 const DB_NAME = "classhole-planner";
@@ -74,15 +75,31 @@ export function normalizePlannerData(data: PlannerData): PlannerData {
         end: coerceTime(period.end),
       })),
     },
-    courses: data.courses.map((course) => ({
-      ...course,
-      pinnedPeriod: course.pinnedPeriod ?? null,
-      estimates: course.estimates ?? {},
-    })),
+    courses: sanitizeCourses(
+      data.courses.map((course) => ({
+        ...course,
+        pinnedPeriod: course.pinnedPeriod ?? null,
+        estimates: course.estimates ?? {},
+        term: course.term ?? "Y",
+        shareWith: course.shareWith ?? [],
+      })),
+    ),
     teachers: data.teachers.map((teacher) => ({
       ...teacher,
       prepPins: teacher.prepPins ?? [],
       unavailable: teacher.unavailable ?? [],
+    })),
+    placements: data.placements.map((placement) => ({
+      ...placement,
+      // Older saves predate grid locks; nothing is locked until the user says so.
+      locked: placement.locked ?? false,
+    })),
+    snapshots: data.snapshots.map((snapshot) => ({
+      ...snapshot,
+      placements: snapshot.placements.map((placement) => ({
+        ...placement,
+        locked: placement.locked ?? false,
+      })),
     })),
   };
 }
@@ -128,7 +145,12 @@ export async function loadPlannerData(): Promise<PlannerData | null> {
 }
 
 export async function savePlannerData(data: PlannerData): Promise<void> {
-  const payload = structuredClone(data);
+  /**
+   * Overrides are a per-iteration operator: they are only written once both
+   * affected courses are locked in place. Anything looser is dropped here, so a
+   * quick experiment never becomes a permanent rule.
+   */
+  const payload = structuredClone(dropLooseOverrides(data));
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -151,7 +173,7 @@ export async function savePlannerData(data: PlannerData): Promise<void> {
  */
 export function savePlannerDataSync(data: PlannerData): void {
   try {
-    localStorage.setItem(LS_KEY, JSON.stringify(data));
+    localStorage.setItem(LS_KEY, JSON.stringify(dropLooseOverrides(data)));
   } catch {
     // Storage full or blocked; the async save is the primary path.
   }
