@@ -15,6 +15,7 @@ import {
   createDefaultTeachers,
   createSchoolData,
   hasShippedCourseAssignments,
+  hasShippedStaffIds,
   isShippedStaffRoster,
 } from "../lib/demo";
 import { conflictPairs } from "../lib/conflicts";
@@ -99,9 +100,18 @@ export function SetupWizard({
     const conflictsNeedDecision =
       missingDefaultPairs(current).length > 0 &&
       (Boolean(current.meta.conflictsCleared) || hasOwnConflicts);
+    const rosterIsShipped = isShippedStaffRoster(current.teachers);
+    const coursesEmpty = current.courses.every((course) => course.staff.length === 0);
     setStep(0);
-    setStaffMode(isShippedStaffRoster(current.teachers) ? "accept" : "custom");
-    setCourseMode(hasShippedCourseAssignments(current) ? "accept" : "custom");
+    setStaffMode(rosterIsShipped ? "accept" : "custom");
+    // The default course chart only makes sense with the shipped roster. When
+    // the roster is in place (or the chart is already applied), preselect it;
+    // a roster the school replaced sends people to the hands-on course step.
+    // A planner whose courses were left with nobody assigned has nothing to
+    // lose, so the chart is preselected there too — that is the repair path.
+    setCourseMode(
+      hasShippedCourseAssignments(current) || (rosterIsShipped && coursesEmpty) ? "accept" : "custom",
+    );
     setConflictMode(conflictsNeedDecision ? "custom" : "accept");
     setQuery("");
     setShowAllCourses(false);
@@ -110,8 +120,13 @@ export function SetupWizard({
   const shippedTeachers = useMemo(() => createDefaultTeachers(), []);
   const shippedSchool = useMemo(() => createSchoolData(), []);
   const staffIsShipped = useMemo(() => isShippedStaffRoster(data.teachers), [data.teachers]);
+  const rosterHasShippedIds = useMemo(() => hasShippedStaffIds(data.teachers), [data.teachers]);
   const coursesAreShipped = useMemo(() => hasShippedCourseAssignments(data), [data]);
-  const willUseShippedStaff = staffMode === "accept" || staffIsShipped;
+  // Can the shipped course chart (keyed by the shipped teacher ids) be put on
+  // this roster? Yes when the step-0 card accepts the shipped staff, or when
+  // the roster still carries every shipped teacher id (renamed teachers keep
+  // their id, so a renamed roster can still take the chart).
+  const willUseShippedStaff = staffMode === "accept" || rosterHasShippedIds;
   const shippedRunning = useMemo(
     () => shippedSchool.courses.filter((course) => Math.max(0, Math.floor(course.sections)) > 0),
     [shippedSchool.courses],
@@ -159,8 +174,12 @@ export function SetupWizard({
    */
   const finish = () => {
     const replaceStaff = staffMode === "accept" && !staffIsShipped;
+    // `staffMode === "accept"` means the shipped roster will be in place by the
+    // time the chart is applied, even if the saved roster is somebody else's.
     const resetCourses =
-      courseMode === "accept" && willUseShippedStaff && !coursesAreShipped;
+      courseMode === "accept" &&
+      (staffMode === "accept" || rosterHasShippedIds) &&
+      !coursesAreShipped;
     const addPairs = conflictMode === "accept" ? missing.length : 0;
     const changes: string[] = [];
     if (replaceStaff) {
@@ -258,7 +277,13 @@ export function SetupWizard({
               type="button"
               className={`choice-card${staffMode === "accept" ? " is-selected" : ""}`}
               aria-pressed={staffMode === "accept"}
-              onClick={() => setStaffMode("accept")}
+              onClick={() => {
+                // The shipped course chart is keyed to the shipped staff, so
+                // accepting the staff also lines up the default course step.
+                // Step 1 still lets the school switch to hands-on assigning.
+                setStaffMode("accept");
+                setCourseMode("accept");
+              }}
             >
               <span className="choice-radio" aria-hidden="true" />
               <span className="choice-body">
@@ -289,7 +314,13 @@ export function SetupWizard({
               type="button"
               className={`choice-card${staffMode === "custom" ? " is-selected" : ""}`}
               aria-pressed={staffMode === "custom"}
-              onClick={() => setStaffMode("custom")}
+              onClick={() => {
+                // With a roster of the school's own, the shipped chart no longer
+                // applies: start the course step on hands-on assigning so a
+                // click-through cannot leave the courses without teachers.
+                setStaffMode("custom");
+                setCourseMode("custom");
+              }}
             >
               <span className="choice-radio" aria-hidden="true" />
               <span className="choice-body">
@@ -372,7 +403,7 @@ export function SetupWizard({
                   Shipped chart: {shippedRunning.length} running course{shippedRunning.length === 1 ? "" : "s"} ·{" "}
                   {shippedMeetings} weekly meeting{shippedMeetings === 1 ? "" : "s"} · {shippedSchool.courses.length}{" "}
                   catalog courses.{" "}
-                  {staffIsShipped && coursesAreShipped
+                  {rosterHasShippedIds && coursesAreShipped
                     ? "Already in place on this planner."
                     : "Finishing puts these staff assignments and meeting counts on the catalog courses."}
                 </small>

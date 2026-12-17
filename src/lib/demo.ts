@@ -1,7 +1,7 @@
 import type { Course, Period, Placement, PlannerData, Snapshot, Teacher } from "./types";
 import { COLOR_KEYS, DEPARTMENT_COLORS, type ColorKey } from "./types";
 import { generateSchedule } from "./solver";
-import { CATALOG_VERSION, applyDefaultExclusions, createCatalogCourses } from "./catalog";
+import { CATALOG_VERSION, applyDefaultExclusions, createCatalogCourses, shippedCourseCodes } from "./catalog";
 
 const TIMES: [string, string][] = [
   ["7:45", "8:30"],
@@ -253,6 +253,16 @@ function sameStringSet(a: string[], b: string[]): boolean {
   return left.every((value, index) => value === right[index]);
 }
 
+/**
+ * True when every shipped teacher id is on this roster, whatever the people
+ * have been renamed to. The shipped course chart refers to teachers by id, so
+ * this — not the names — decides whether the chart can be applied to the roster.
+ */
+export function hasShippedStaffIds(teachers: Teacher[]): boolean {
+  const ids = new Set(teachers.map((teacher) => teacher.id));
+  return DEFAULT_TEACHERS.every((teacher) => ids.has(teacher.id));
+}
+
 /** True when the planner's staff is exactly the shipped placeholder roster. */
 export function isShippedStaffRoster(teachers: Teacher[]): boolean {
   const expected = createDefaultTeachers();
@@ -330,13 +340,17 @@ export function hasShippedCourseAssignments(data: PlannerData): boolean {
  */
 export function applyDefaultCourseAssignmentsData(data: PlannerData): PlannerData {
   const rosterIds = new Set(data.teachers.map((teacher) => teacher.id));
+  const catalogCodes = shippedCourseCodes();
   const courses = data.courses.map((course) => {
     const code = course.code.trim().toUpperCase();
-    const shippedStaff = DEFAULT_STAFFING[code];
-    if (!shippedStaff) {
+    // A catalog course with nobody on the chart still belongs to the catalog:
+    // it gets the shipped "runs zero meetings" state rather than keeping
+    // whatever sections or staff it was given. Only courses the school added
+    // (codes not in the shipped catalog) are left alone apart from their staff.
+    if (!catalogCodes.has(code)) {
       return { ...course, staff: course.staff.filter((id) => rosterIds.has(id)) };
     }
-    const staff = shippedStaff.filter((id) => rosterIds.has(id));
+    const staff = (DEFAULT_STAFFING[code] ?? []).filter((id) => rosterIds.has(id));
     return { ...course, staff, sections: defaultSections(code, staff) };
   });
   const byCourse = new Map(courses.map((course) => [course.id, course]));

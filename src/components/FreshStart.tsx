@@ -1,5 +1,9 @@
-import { AlertTriangle, Eraser, GraduationCap, Users } from "lucide-react";
-import { clearDefaultCourses, clearDefaultTeachers, defaultCounts } from "../lib/reset";
+import { useState } from "react";
+import { AlertTriangle, Eraser, GraduationCap, RotateCcw, Users } from "lucide-react";
+import { CATALOG_SIZE } from "../lib/catalog";
+import { CONFIRMED_CONFLICT_PAIRS } from "../lib/default-exclusions";
+import { createDefaultTeachers } from "../lib/demo";
+import { clearDefaultCourses, clearDefaultTeachers, defaultCounts, resetToShippedData } from "../lib/reset";
 import type { PlannerData } from "../lib/types";
 
 export type FreshPicks = { teachers: boolean; courses: boolean; conflicts: boolean };
@@ -13,11 +17,25 @@ export type FreshPicks = { teachers: boolean; courses: boolean; conflicts: boole
  * this build supplied, and the count on the button is read from the planner, so
  * it cannot claim to remove something that is not there.
  */
-export function FreshStart({ data, onClear }: { data: PlannerData; onClear: (picks: FreshPicks) => void }) {
+export function FreshStart({
+  data,
+  onClear,
+  onReset,
+}: {
+  data: PlannerData;
+  onClear: (picks: FreshPicks) => void;
+  /** Put the shipped teachers, catalog chart and 181 conflict pairs back. */
+  onReset: () => void;
+}) {
+  const [confirmReset, setConfirmReset] = useState(false);
   const counts = defaultCounts(data);
   // Previews, so the confirmation can quote the damage instead of saying "some".
   const teachers = clearDefaultTeachers(data);
   const courses = clearDefaultCourses(data);
+  // The reset runs the real transformation on a copy so the numbers quoted
+  // here are the ones that will happen, not estimates.
+  const resetPreview = resetToShippedData(data);
+  const resetClasses = resetPreview.classesDropped + resetPreview.versionClassesDropped;
 
   const classesLine = (live: number, versions: number) => {
     const parts: string[] = [];
@@ -30,10 +48,44 @@ export function FreshStart({ data, onClear }: { data: PlannerData; onClear: (pic
     <div className="fresh-start">
       <p className="eyebrow">Start from scratch</p>
       <p className="field-hint" style={{ marginBottom: 8 }}>
-        Remove the rows this build ships with. Anything you added, renamed or re-staffed is kept. These act
-        immediately — the Save button above only saves the settings.
+        Reset everything this build ships with back to its default, or remove the shipped rows to begin from an
+        empty planner. Anything you added yourself is kept either way. These act immediately — the Save button
+        above only saves the settings.
       </p>
       <div className="fresh-list">
+        <div className="fresh-row">
+          <RotateCcw size={15} className="fresh-icon" />
+          <div className="fresh-copy">
+            <strong>Reset to shipped defaults</strong>
+            <small>
+              Puts back the {createDefaultTeachers().length} shipped teachers, the {CATALOG_SIZE}-course catalog
+              with the school&apos;s staffing chart and the {CONFIRMED_CONFLICT_PAIRS.length} default conflict pairs.
+              {resetPreview.customKept > 0
+                ? resetPreview.customKept === 1
+                  ? " Your own course stays."
+                  : ` Your ${resetPreview.customKept} own courses stay.`
+                : ""}
+              {resetClasses > 0
+                ? ` ${classesLine(resetPreview.classesDropped, resetPreview.versionClassesDropped)} will be removed because they no longer match the shipped staff or meetings.`
+                : ""}
+            </small>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-danger"
+            onClick={() => {
+              if (!confirmReset) {
+                setConfirmReset(true);
+                return;
+              }
+              setConfirmReset(false);
+              onReset();
+            }}
+          >
+            <RotateCcw size={13} /> {confirmReset ? "Confirm reset" : "Reset to defaults"}
+          </button>
+        </div>
+
         <div className="fresh-row">
           <Users size={15} className="fresh-icon" />
           <div className="fresh-copy">

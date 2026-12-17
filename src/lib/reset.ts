@@ -1,9 +1,15 @@
+import { addConflictPairsData, missingDefaultPairs } from "./allowed-pairs";
 import { sanitizeCourses } from "./conflicts";
-import { CATALOG_VERSION, shippedCourseIds } from "./catalog";
+import { CATALOG_VERSION, createCatalogCourses, shippedCourseCodes, shippedCourseIds } from "./catalog";
 import { DEFAULT_EXCLUSION_PAIRS } from "./default-exclusions";
-import { shippedTeacherIds } from "./demo";
+import {
+  applyDefaultCourseAssignmentsData,
+  createDefaultTeachers,
+  isShippedStaffRoster,
+  shippedTeacherIds,
+} from "./demo";
 import { pruneDangling } from "./startup";
-import type { PlannerData } from "./types";
+import type { Course, PlannerData } from "./types";
 
 /**
  * Human-only "start from scratch" actions.
@@ -223,4 +229,106 @@ export function clearDefaults(
     versionClassesDropped += result.versionClassesDropped;
   }
   return { data: next, removed, pairs, classesDropped, versionClassesDropped };
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Reset to the shipped defaults (the opposite of the clears above)     */
+/* ------------------------------------------------------------------ */
+
+export interface ResetResult {
+  data: PlannerData;
+  /** True when the saved roster was not already the shipped placeholder roster. */
+  staffReset: boolean;
+  /** Catalog rows that were already on the planner and were put back to shipped content. */
+  coursesRestored: number;
+  /** Catalog courses that were missing and came back. */
+  coursesAdded: number;
+  /** Courses the school added, kept as they are apart from their staff links. */
+  customKept: number;
+  /** Conflict pairs from the school's shipped list now on the planner (181 when the full catalog is present). */
+  pairs: number;
+  /** Classes removed from the grid because their teacher or meeting no longer exists. */
+  classesDropped: number;
+  /** Classes removed from saved versions for the same reason. */
+  versionClassesDropped: number;
+}
+
+/**
+ * Put the planner back to how the app ships it: the fourteen placeholder
+ * teachers, every catalog course with its shipped content and the school's
+ * staff chart, and exactly the school's 181 default conflict pairs (allowances
+ * included in the count are cleared too). Courses the school added stay, with
+ * any teacher who is no longer on the roster removed from them. Classes that
+ * no longer match a course's staff or meeting count leave the grid with the
+ * count reported, the same way the clears report theirs.
+ *
+ * Human-only, like the clears above: the scheduler never calls this.
+ */
+export function resetToShippedData(data: PlannerData): ResetResult {
+  const periodIds = data.settings.periods.filter((period) => period.enabled).map((period) => period.id);
+  // The shipped compact chart runs Careers in spring rather than the catalog's
+  // general term, so the reset uses the same row the first-run school uses.
+  const shippedRows = createCatalogCourses(periodIds).map((row) =>
+    row.code.trim().toUpperCase() === "CCS100" ? { ...row, term: "S" as const } : row,
+  );
+  const catalogCodes = shippedCourseCodes();
+
+  // Match existing rows to catalog rows by code. A matched row keeps its id so
+  // classes, share links and conflicts still point at the same course.
+  const existingByCode = new Map<string, Course>();
+  for (const course of data.courses) {
+    const code = course.code.trim().toUpperCase();
+    if (catalogCodes.has(code) && !existingByCode.has(code)) existingByCode.set(code, course);
+  }
+  const matchedIds = new Set<string>();
+  let coursesRestored = 0;
+  let coursesAdded = 0;
+  const restoredRows: Course[] = shippedRows.map((row) => {
+    const existing = existingByCode.get(row.code.trim().toUpperCase());
+    if (existing) {
+      matchedIds.add(existing.id);
+      coursesRestored += 1;
+      return { ...row, id: existing.id, conflicts: [], allowedWith: [] };
+    }
+    coursesAdded += 1;
+    return { ...row, conflicts: [], allowedWith: [] };
+  });
+  const customCourses: Course[] = data.courses
+    .filter((course) => !matchedIds.has(course.id) && !catalogCodes.has(course.code.trim().toUpperCase()))
+    .map((course) => ({ ...course, conflicts: [], allowedWith: [] }));
+
+  // Rows are back to shipped content but carry no conflicts yet, so the
+  // allowance list has nothing left to permit.
+  const base: PlannerData = {
+    ...data,
+    teachers: createDefaultTeachers(),
+    courses: [...restoredRows, ...customCourses],
+    meta: {
+      ...data.meta,
+      catalogVersion: CATALOG_VERSION,
+      defaultsCleared: false,
+      conflictsCleared: false,
+      allowedPairs: [],
+    },
+  };
+  // Shipped chart (staff and meetings) on the catalog rows; custom courses keep
+  // their meetings with off-roster staff removed; classes that no longer fit go.
+  const charted = applyDefaultCourseAssignmentsData(base);
+  const pairsOn = addConflictPairsData(charted, missingDefaultPairs(charted));
+  const next = pairsOn.data;
+
+  return {
+    data: next,
+    staffReset: !isShippedStaffRoster(data.teachers),
+    coursesRestored,
+    coursesAdded,
+    customKept: customCourses.length,
+    pairs: pairsOn.added,
+    classesDropped: data.placements.length - next.placements.length,
+    versionClassesDropped: data.snapshots.reduce(
+      (sum, snapshot, index) => sum + (snapshot.placements.length - next.snapshots[index].placements.length),
+      0,
+    ),
+  };
 }

@@ -138,4 +138,5 @@ The installers land in `release\`.
 - Print uses the system print dialog; export CSV first if you need a spreadsheet.
 - Saving a course or finishing the setup wizard closes the dialog and shows a confirmation;
   the setup wizard only replaces your staff or course assignments when you select that card.
-- Current version: **0.1.3** (the shipped exe is built from tag `v0.1.3` on GitHub).
+- Current version: **0.1.4** (the shipped exe is built from tag `v0.1.4` on GitHub; v0.1.3 was
+  never tagged — the first v0.1.3 web build was replaced by v0.1.4, which has everything in it).

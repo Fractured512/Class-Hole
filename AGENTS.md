@@ -586,19 +586,95 @@ in `tests/library.test.ts` ("shipped defaults helpers"). Solver PREP regression:
 `withPrep(2,4)` must solve (`plan()` column-cap prune: `teachersIn(period).size > teachers - prepMin`
 rejected; `valueScore` favours columns under the minimum teaching load).
 
+### Adding courses to staff quickly (v0.1.3, `src/lib/quick-assign.ts`, `src/components/QuickAssign.tsx`)
+
+- **Grid picker (`CoursePicker` in `MasterGrid.tsx`)** opens with **Only qualified courses** on
+  (`course.staff.includes(teacherId)`), shows "N of M courses list <teacher> as staff", and
+  keeps the search + Period ok / Not this period / Qualified / Not this teacher tags. Unticking
+  it lists the whole catalog. **Override qualification** is a second toggle: ticking it also
+  lifts the qualified-only filter. Picking an unqualified course without the override only
+  shows an inline nudge (with a "Turn on override" button) and never places anything. With
+  the override on, picking an unqualified course opens an in-dialog prompt (`.picker-prompt`)
+  "Add to staff and place <CODE>" / Cancel; Cancel leaves staff and placements untouched.
+- **Override placement is atomic:** `planner.placeWithStaffOverride(draft)` uses
+  `withTeacherOnStaff(data, courseId, teacherId)` (pure, in `quick-assign.ts`) and only
+  commits staff + placement together if `attemptPlacement` returns ok. If any other rule
+  blocks it, nothing is written and the usual "Placement blocked" modal lists the reasons
+  with a `.form-note` saying the teacher was not added and the grid is unchanged. The retry
+  flow (`retryPlace`) carries `overrideStaff` so "Allow X and Y to share a column" still works
+  through the override path. Success toast: "Added <teacher> to <CODE>’s staff list and
+  placed <name> in <period>."
+- **Staff page quick assign:** an **Add to grid** button (`.qualified-add`) sits next to each
+  teacher's qualified-course chips and opens `QuickAssign` in a wide `Modal`. It lists
+  `qualifiedCourses(data, teacherId)` (courses whose `staff` includes them) with
+  `unplacedMeetings` tags ("2 of 4 left" / "All 4 placed"; zero-meeting or finished rows are
+  disabled), a "Select all that need meetings" shortcut, Clear, and **Add to grid** calling
+  `planner.quickAssign(teacherId, ids)`. The dialog stays open after placing, updates the
+  counts, shows `.quick-report` (placed summary, blocked courses with the unique issue
+  titles from the closest attempt) and toasts the summary.
+- **`quickAssignCourses(data, teacherId, courseIds)`** places each remaining meeting
+  (`max(0, floor(sections)) - placed`) into enabled periods in order, taking the first period
+  where `checkPlacement` returns `[]` — so qualification, period rule, fixed period, locked
+  PREP, availability, PREP protection (`teachingLimit`), fall/spring cell sharing and the
+  student-level column rule all apply unchanged. It never edits staff, limits or rules, never
+  exceeds `sections`, keeps existing placements/locks, returns `{ data, placed,
+  placedByCourse, blocked: [{ courseId, remaining, issues }], changed }`, returns the input
+  `data` identity when nothing was placed (hook then skips `remember()`/`commit()`), and is a
+  single undo step when something was. IDs `pl-qa-<seed>-<random>`. Hook actions
+  `place`, `placeWithStaffOverride`, `quickAssign` all share module-level `attemptPlacement`
+  in `usePlanner.ts` (moved there at module scope so callbacks stay stable).
+- Tests: `tests/quick-assign.test.ts` (14 tests: qualification list, meeting counts,
+  all-meetings placement re-checked with `checkPlacement`, period rules, unavailable + locked
+  PREP skipped, never over sections / second call is a no-op, PREP protection + blocked
+  issues, unqualified course refused with "Staff rule", unknown teacher/course ignored,
+  fall+spring share a cell while same-term clashes, student-level column conflict, override
+  helper add-once/no-mutation, override only lifts the staff rule).
+
+### Wizard and reset-to-defaults fixes (v0.1.3, after the first 0.1.3 build)
+
+- Wizard preselection: `staffMode = isShippedStaffRoster ? "accept" : "custom"`;
+  `courseMode = hasShippedCourseAssignments || (rosterIsShipped && coursesEmpty) ? "accept" :
+  "custom"`; `conflictMode = "custom"` only when missing default pairs exist and the school
+  cleared or replaced them. Clicking "Accept the default staff" sets `staffMode=accept` and
+  `courseMode=accept`; "Set up my own staff" sets both to `custom`. `finish()` replaces staff
+  with `applyDefaultStaffData`, and resets courses with `applyDefaultCourseAssignmentsData`
+  when `courseMode === "accept"` and the roster is (or is becoming) the shipped roster and the
+  chart is not already shipped. `hasShippedStaffIds(teachers)` in `demo.ts` is true when every
+  shipped teacher id is on the roster (renames allowed).
+- `shippedCourseCodes()` (catalog membership) decides which catalog rows the default chart
+  restores: catalog rows without chart staff go back to `sections: 0, staff: []`; only
+  non-catalog codes count as custom.
+- **Reset to shipped defaults:** `resetToShippedData(data)` in `src/lib/reset.ts` (returns
+  `{ data, staffReset, coursesRestored, coursesAdded, customKept, pairs, classesDropped,
+  versionClassesDropped }`) is the first row of the FreshStart list in Planner settings:
+  14 shipped teachers, all 88 catalog rows with shipped content and chart, custom courses
+  kept with off-roster staff stripped, `meta.allowedPairs` cleared,
+  `conflictsCleared/defaultsCleared` reset, 181 default conflict pairs applied. Two-click
+  "Reset to defaults" → "Confirm reset"; `App.tsx` toasts the counts. Matched rows keep ids.
+  The wizard is NOT a reset tool (see above).
+
 ### Release state
 
-- Local `package.json` and the `vite.config.ts` fallback are `0.1.3`; `CATALOG_VERSION` is 4.
-  Public repo `Fractured512/Class-Hole`: `main` at `434484f` (v0.1.2), release **v0.1.2**
-  published with both exes. Nothing from the v0.1.3 work (shipped defaults + 181 conflicts,
-  hard-PREP fix, named saves, wizard/course-editor close-on-save) has been pushed or published
-  yet. Tag `v0.1.3` on updated `main` triggers `.github/workflows/windows.yml` to build and
-  attach both exes; the site's Windows button resolves to
+- Local `package.json` and the `vite.config.ts` fallback are `0.1.4`; `CATALOG_VERSION` is 4.
+  Version numbering: the v0.1.3 work was first published to the web as v0.1.3, then more
+  changes landed (wizard staffing fix, reset-to-shipped-defaults, quick assign + grid
+  qualification override) and it was renumbered **0.1.4** before any GitHub tag existed, so
+  the live site and the next tag agree. Public repo `Fractured512/Class-Hole`: `main` at
+  `434484f` (v0.1.2), release **v0.1.2** published with both exes; **no v0.1.3 tag/release
+  exists** and none should be created — tag `v0.1.4` on updated `main` instead. That tag
+  triggers `.github/workflows/windows.yml` to build and attach both exes; the site's Windows
+  button resolves to
   `https://github.com/Fractured512/Class-Hole/releases/latest/download/ClassHole-Portable.exe`,
   so publishing `dist/` does not need rebuilding for new releases. Always build the site with
-  `VITE_WINDOWS_DOWNLOAD_URL="" bun run build`.
-- This workspace has no git repo or GitHub credentials; publishing and pushing are done by
-  the owner from the workspace panel / GitHub.
-- v0.1.3 test coverage: 178 tests in 7 files (`tests/library.test.ts` is new: save helpers,
-  desktop file library, shipped-defaults helpers, upgrade migration). Saved-grid audit under
+  `VITE_WINDOWS_DOWNLOAD_URL="" bun run build` and grep `dist/assets/*.js` for `github.com/`
+  (expect only that one `RELEASE_REPO` URL / no `/download/ClassHole-Portable.exe` fallback).
+- This workspace has no git repo or GitHub credentials; pushing and tagging are done by the
+  owner from the workspace panel / GitHub. Publishing the site is done with the publish tool
+  (prebuilt directory `dist/`).
+- v0.1.4 test coverage: 198 tests in 8 files (`tests/library.test.ts`: save helpers, desktop
+  file library, shipped-defaults helpers, upgrade migration, reset-to-shipped-defaults;
+  `tests/quick-assign.test.ts`: quick assign + qualification override). Saved-grid audit under
   the 181 conflicts: 0 issues, 42/42 grade coverage (`scripts/default-grid.ts`).
+- Screenshots from the Chromium verification of quick assign / override live in `artifacts/`
+  (`quick-assign-desktop.png`, `quick-assign-phone.png`, `grid-override-desktop.png`,
+  `grid-override-phone.png`); `artifacts/` is not served by the app build.

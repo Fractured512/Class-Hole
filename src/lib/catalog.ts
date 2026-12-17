@@ -128,6 +128,11 @@ export function shippedCourseIds(): Set<string> {
   return new Set(ENTRIES.map(([code]) => `c-${code.toLowerCase()}`));
 }
 
+/** Upper-case codes of every course in the shipped catalog. */
+export function shippedCourseCodes(): Set<string> {
+  return new Set(ENTRIES.map(([code]) => code.trim().toUpperCase()));
+}
+
 export function createCatalogCourses(periodIds: string[]): Course[] {
   const courses: Course[] = ENTRIES.map(([code, name, department, grades], index) => ({
     id: `c-${code.toLowerCase()}`,

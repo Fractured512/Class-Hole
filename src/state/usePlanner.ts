@@ -16,8 +16,15 @@ import { auditSchedule, checkPlacement, type Draft, type Issue } from "../lib/ru
 import { oppositeTerms } from "../lib/types";
 import { generateSchedule, type SolveResult } from "../lib/solver";
 import { loadPlannerData, savePlannerData, savePlannerDataSync } from "../lib/storage";
-import { clearDefaults, type Cleared } from "../lib/reset";
+import { clearDefaults, resetToShippedData, type Cleared, type ResetResult } from "../lib/reset";
 import { planStartup, pruneDangling } from "../lib/startup";
+import {
+  quickAssignCourses,
+  undoStepData,
+  withTeacherOnStaff,
+  type QuickAssignResult,
+  type UndoStep,
+} from "../lib/quick-assign";
 import {
   loadLibrary,
   newSaveId,
@@ -57,6 +64,66 @@ export function stamp(): string {
 
 export type PlaceResult = { ok: true; placement: Placement } | { ok: false; issues: Issue[] };
 
+
+/**
+ * Validate one new class against every rule and build the placement record,
+ * without writing anything. Shared by the plain place, the grid's staff
+ * override (which changes the course's staff list first) and quick assign.
+ */
+function attemptPlacement(current: PlannerData, draft: Draft): PlaceResult {
+  const issues = checkPlacement(current, draft);
+  if (issues.length) return { ok: false, issues };
+  /**
+   * A cell holds one class, or one fall and one spring class. This mirrors
+   * the same rule in `checkPlacement`; keeping the old "one class per cell"
+   * guard here would silently reject the fall/spring pair the rule engine
+   * had just approved.
+   */
+  const course = current.courses.find((item) => item.id === draft.courseId);
+  const mates = current.placements.filter(
+    (placement) =>
+      placement.periodId === draft.periodId && placement.teacherId === draft.teacherId,
+  );
+  const clash = mates.find((placement) => {
+    const other = current.courses.find((item) => item.id === placement.courseId);
+    return !course || !other || !oppositeTerms(course.term, other.term);
+  });
+  if (clash || mates.length >= 2) {
+    return {
+      ok: false,
+      issues: [
+        {
+          key: "cell-taken",
+          kind: "Cell occupied",
+          title: "That cell already holds a class",
+          detail:
+            "A cell holds one class, or a fall class and a spring class. Remove or move the existing class, or change one course's term so the two do not overlap.",
+          courseIds: [draft.courseId],
+        },
+      ],
+    };
+  }
+  let section = draft.section;
+  if (course && course.sections > 1) {
+    const used = new Set(
+      current.placements
+        .filter((placement) => placement.courseId === course.id)
+        .map((placement) => placement.section),
+    );
+    section = 1;
+    while (used.has(section) && section <= course.sections) section += 1;
+  }
+  const placement: Placement = {
+    id: uid("pl"),
+    courseId: draft.courseId,
+    teacherId: draft.teacherId,
+    periodId: draft.periodId,
+    section,
+    locked: false,
+  };
+  return { ok: true, placement };
+}
+
 export interface PlannerApi {
   data: PlannerData;
   hydrated: boolean;
@@ -69,6 +136,16 @@ export interface PlannerApi {
   canUndo: boolean;
   undo: () => void;
   place: (draft: Draft) => PlaceResult;
+  /**
+   * Place a class for a teacher not on the course's staff list by adding them
+   * to it in the same step. Writes nothing if another rule blocks the class.
+   */
+  placeWithStaffOverride: (draft: Draft) => PlaceResult;
+  /**
+   * Place the remaining meetings of the selected courses for one teacher,
+   * each only into a period where `checkPlacement` finds no rule break.
+   */
+  quickAssign: (teacherId: string, courseIds: string[]) => QuickAssignResult;
   move: (placementId: string, teacherId: string, periodId: string) => PlaceResult;
   remove: (placementId: string) => void;
   /** Keep this exact class, teacher and column through the next rebuild. */
@@ -111,6 +188,11 @@ export interface PlannerApi {
   applyDefaultStaff: () => void;
   /** Put the shipped staff chart and meeting counts back on catalog courses. */
   applyDefaultCourseAssignments: () => void;
+  /**
+   * Put the planner back to the shipped defaults: the 14 shipped teachers, the
+   * full catalog with its staff chart, and the 181 default conflict pairs.
+   */
+  resetToShippedDefaults: () => ResetResult;
   /**
    * Permanently allow two conflicting courses to share a column: the conflict
    * edge is removed on both courses and the decision is saved in
@@ -241,7 +323,7 @@ export function usePlanner(): PlannerApi {
   const [saves, setSaves] = useState<SaveMeta[]>([]);
   const [activeSaveId, setActiveSaveId] = useState<string | null>(null);
   const [savesLocation, setSavesLocation] = useState<SavesLocation | null>(null);
-  const past = useRef<Placement[][]>([]);
+  const past = useRef<UndoStep[]>([]);
   const dataRef = useRef(data);
   dataRef.current = data;
   const activeSaveIdRef = useRef<string | null>(null);
@@ -344,15 +426,20 @@ export function usePlanner(): PlannerApi {
     setData(next);
   }, []);
 
-  const remember = useCallback(() => {
-    past.current = [...past.current.slice(-29), dataRef.current.placements];
+  const remember = useCallback((staff?: Record<string, string[]>) => {
+    const step: UndoStep = staff
+      ? { placements: dataRef.current.placements, staff }
+      : { placements: dataRef.current.placements };
+    past.current = [...past.current.slice(-29), step];
     setCanUndo(true);
   }, []);
 
   const undo = useCallback(() => {
     const previous = past.current.pop();
     if (!previous) return;
-    commit({ ...dataRef.current, placements: previous });
+    // `undoStepData` restores the placements, and the staff lists too for a
+    // qualification-override step (see quick-assign.ts).
+    commit(undoStepData(dataRef.current, previous));
     setCanUndo(past.current.length > 0);
   }, [commit]);
 
@@ -377,63 +464,58 @@ export function usePlanner(): PlannerApi {
   const place = useCallback(
     (draft: Draft): PlaceResult => {
       const current = dataRef.current;
-      const issues = checkPlacement(current, draft);
-      if (issues.length) return { ok: false, issues };
-      /**
-       * A cell holds one class, or one fall and one spring class. This mirrors
-       * the same rule in `checkPlacement`; keeping the old "one class per cell"
-       * guard here would silently reject the fall/spring pair the rule engine
-       * had just approved.
-       */
-      const course = current.courses.find((item) => item.id === draft.courseId);
-      const mates = current.placements.filter(
-        (placement) =>
-          placement.periodId === draft.periodId && placement.teacherId === draft.teacherId,
-      );
-      const clash = mates.find((placement) => {
-        const other = current.courses.find((item) => item.id === placement.courseId);
-        return !course || !other || !oppositeTerms(course.term, other.term);
-      });
-      if (clash || mates.length >= 2) {
-        return {
-          ok: false,
-          issues: [
-            {
-              key: "cell-taken",
-              kind: "Cell occupied",
-              title: "That cell already holds a class",
-              detail:
-                "A cell holds one class, or a fall class and a spring class. Remove or move the existing class, or change one course's term so the two do not overlap.",
-              courseIds: [draft.courseId],
-            },
-          ],
-        };
-      }
-      let section = draft.section;
-      if (course && course.sections > 1) {
-        const used = new Set(
-          current.placements
-            .filter((placement) => placement.courseId === course.id)
-            .map((placement) => placement.section),
-        );
-        section = 1;
-        while (used.has(section) && section <= course.sections) section += 1;
-      }
-      const placement: Placement = {
-        id: uid("pl"),
-        courseId: draft.courseId,
-        teacherId: draft.teacherId,
-        periodId: draft.periodId,
-        section,
-        locked: false,
-      };
+      const result = attemptPlacement(current, draft);
+      if (!result.ok) return result;
       remember();
       commit({
         ...current,
-        placements: [...current.placements, placement],
+        placements: [...current.placements, result.placement],
         meta: { ...current.meta, updatedAt: new Date().toISOString() },
       });
-      return { ok: true, placement };
+      return { ok: true, placement: result.placement };
+    },
+    [commit, remember],
+  );
+
+  /**
+   * Place a class for a teacher the course is not listed for, by adding the
+   * teacher to that course's staff list first (the qualification rule the
+   * audit and the schedule builder both read). Nothing is written when the
+   * placement would still break another rule: the caller gets the issues.
+   */
+  const placeWithStaffOverride = useCallback(
+    (draft: Draft): PlaceResult => {
+      const current = dataRef.current;
+      const course = current.courses.find((item) => item.id === draft.courseId);
+      if (!course || course.staff.includes(draft.teacherId)) return place(draft);
+      const withStaff = withTeacherOnStaff(current, course.id, draft.teacherId);
+      const result = attemptPlacement(withStaff, draft);
+      if (!result.ok) return result;
+      // The step changed the staff list as well as the grid, so undo restores both.
+      remember({ [course.id]: [...course.staff] });
+      commit({
+        ...withStaff,
+        placements: [...withStaff.placements, result.placement],
+        meta: { ...withStaff.meta, updatedAt: new Date().toISOString() },
+      });
+      return { ok: true, placement: result.placement };
+    },
+    [commit, place, remember],
+  );
+
+  /**
+   * Staff-page quick assign: put the remaining meetings of the selected
+   * qualified courses on the grid for one teacher, into periods that pass every
+   * placement rule. Undoable like any other grid change.
+   */
+  const quickAssign = useCallback(
+    (teacherId: string, courseIds: string[]): QuickAssignResult => {
+      const current = dataRef.current;
+      const result = quickAssignCourses(current, teacherId, courseIds);
+      if (!result.changed) return result;
+      remember();
+      commit(result.data);
+      return result;
     },
     [commit, remember],
   );
@@ -911,6 +993,14 @@ export function usePlanner(): PlannerApi {
     commit(next);
   }, [commit, remember]);
 
+  const resetToShippedDefaults = useCallback(() => {
+    const current = dataRef.current;
+    const result = resetToShippedData(current);
+    remember();
+    commit(result.data);
+    return result;
+  }, [commit, remember]);
+
   const addAllowedPair = useCallback(
     (courseIdA: string, courseIdB: string) => {
       const current = dataRef.current;
@@ -1187,6 +1277,8 @@ export function usePlanner(): PlannerApi {
     canUndo,
     undo,
     place,
+    placeWithStaffOverride,
+    quickAssign,
     move,
     remove,
     toggleLock,
@@ -1215,6 +1307,7 @@ export function usePlanner(): PlannerApi {
     clearAllConflicts,
     applyDefaultStaff,
     applyDefaultCourseAssignments,
+    resetToShippedDefaults,
     addAllowedPair,
     removeAllowedPair,
     firstOpen,

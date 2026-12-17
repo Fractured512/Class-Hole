@@ -12,6 +12,7 @@ import {
   Eraser,
   FolderOpen,
   History,
+  ListPlus,
   MoreHorizontal,
   Plus,
   Lock,
@@ -67,6 +68,7 @@ import { defaultCounts } from "./lib/reset";
 import { ConflictListCheck } from "./components/ConflictListCheck";
 import { SetupWizard } from "./components/SetupWizard";
 import { SavesModal } from "./components/SavesModal";
+import { QuickAssign } from "./components/QuickAssign";
 import {
   WINDOWS_DOWNLOAD_IS_HOSTED,
   WINDOWS_DOWNLOAD_URL,
@@ -133,11 +135,15 @@ export default function App() {
   // shipped list look like a timetable. Building a schedule switches to the grid.
   const [tab, setTab] = useState<Tab>("classes");
   const [picker, setPicker] = useState<{ periodId: string; teacherId: string } | null>(null);
+  /** Teacher whose qualified courses are being added to the grid from the Staff page. */
+  const [quickTeacherId, setQuickTeacherId] = useState<string | null>(null);
   const [formError, setFormError] = useState<{
     title: string;
     issues: Issue[];
+    /** Extra reassurance under "Nothing was placed", e.g. that staff was left alone. */
+    note?: string;
     /** The blocked placement, kept so an override can retry it immediately. */
-    retry?: Draft;
+    retry?: (Draft & { overrideStaff?: boolean });
   } | null>(null);
   const [issueSheet, setIssueSheet] = useState(false);
   const [editor, setEditor] = useState<{ course: Course | null } | null>(null);
@@ -160,7 +166,7 @@ export default function App() {
   const importRef = useRef<HTMLInputElement>(null);
   const [saveOpen, setSaveOpen] = useState(false);
   /** Set after an override is saved, so the blocked placement can be retried. */
-  const [retryPlace, setRetryPlace] = useState<Draft | null>(null);
+  const [retryPlace, setRetryPlace] = useState<(Draft & { overrideStaff?: boolean }) | null>(null);
 
   const courses = useMemo(() => courseIndex(data), [data]);
   const teachers = useMemo(() => teacherIndex(data), [data]);
@@ -297,26 +303,39 @@ export default function App() {
     planner.clearCatalogNotice();
   }, [planner, planner.catalogNotice]);
 
-  const placeCourse = (course: Course) => {
+  const placeCourse = (course: Course, options?: { overrideStaff?: boolean }) => {
     if (!picker) return;
-    const result = planner.place({
+    const draft = {
       courseId: course.id,
       teacherId: picker.teacherId,
       periodId: picker.periodId,
       section: 1,
-    });
+    };
+    // The picker only asks for the override on courses this teacher is not
+    // listed for. `placeWithStaffOverride` adds them to the staff list and places
+    // the class together, and writes nothing if another rule is still in the way.
+    const overrideStaff = Boolean(options?.overrideStaff) && !course.staff.includes(picker.teacherId);
+    const result = overrideStaff ? planner.placeWithStaffOverride(draft) : planner.place(draft);
     const teacherName = teachers.get(picker.teacherId)?.name ?? "this teacher";
     const period = periodLabel(data, picker.periodId);
     if (result.ok) {
       setPicker(null);
-      notify(`Placed ${course.name} with ${teacherName} in ${period}.`, "success");
+      notify(
+        overrideStaff
+          ? `Added ${teacherName} to ${course.code}’s staff list and placed ${course.name} in ${period}.`
+          : `Placed ${course.name} with ${teacherName} in ${period}.`,
+        "success",
+      );
       return;
     }
     setPicker(null);
     setFormError({
       title: `${course.name} cannot go in ${period} with ${teacherName}`,
       issues: result.issues,
-      retry: { courseId: course.id, teacherId: picker.teacherId, periodId: picker.periodId, section: 1 },
+      note: overrideStaff
+        ? `${teacherName} was not added to ${course.code}’s staff list; the course and the grid are unchanged.`
+        : undefined,
+      retry: overrideStaff ? { ...draft, overrideStaff: true } : draft,
     });
   };
 
@@ -344,13 +363,29 @@ export default function App() {
   useEffect(() => {
     if (!retryPlace || retryRunning.current) return;
     retryRunning.current = true;
-    const result = planner.place(retryPlace);
+    const { overrideStaff, ...draft } = retryPlace;
+    const result = overrideStaff ? planner.placeWithStaffOverride(draft) : planner.place(draft);
     retryRunning.current = false;
     setRetryPlace(null);
     if (result.ok) {
-      notify("Override on for this build. The class was placed; lock both courses to keep the exception.", "success");
+      const addedTo =
+        overrideStaff && data.courses.find((item) => item.id === draft.courseId)?.code
+          ? `Added ${data.teachers.find((item) => item.id === draft.teacherId)?.name ?? "the teacher"} to ${
+              data.courses.find((item) => item.id === draft.courseId)?.code
+            }’s staff list, placed the class, and saved the override for this build. Lock both courses to keep the exception.`
+          : null;
+      notify(
+        addedTo ?? "Override on for this build. The class was placed; lock both courses to keep the exception.",
+        "success",
+      );
     } else {
-      setFormError({ title: "The override was saved, but the class still cannot go there", issues: result.issues });
+      setFormError({
+        title: "The override was saved, but the class still cannot go there",
+        issues: result.issues,
+        note: overrideStaff
+          ? `${data.teachers.find((item) => item.id === draft.teacherId)?.name ?? "The teacher"} was not added to the course’s staff list; the course and the grid are unchanged.`
+          : undefined,
+      });
     }
   }, [retryPlace, data, planner, notify]);
 
@@ -1054,6 +1089,7 @@ export default function App() {
             data={data}
             onEdit={(teacher) => setTeacherEditor({ teacher })}
             onNew={() => setTeacherEditor({ teacher: null })}
+            onQuickAssign={(teacher) => setQuickTeacherId(teacher.id)}
           />
         ) : null}
 
@@ -1068,6 +1104,30 @@ export default function App() {
           />
         ) : null}
       </main>
+
+      {quickTeacherId
+        ? (() => {
+            const teacher = teachers.get(quickTeacherId);
+            if (!teacher) return null;
+            return (
+              <Modal
+                open
+                onClose={() => setQuickTeacherId(null)}
+                eyebrow="Quick assign"
+                title={`Add courses to the grid for ${teacher.name}`}
+                wide
+              >
+                <QuickAssign
+                  data={data}
+                  teacher={teacher}
+                  onAssign={(ids) => planner.quickAssign(teacher.id, ids)}
+                  onToast={notify}
+                  onClose={() => setQuickTeacherId(null)}
+                />
+              </Modal>
+            );
+          })()
+        : null}
 
       {picker ? (
         <Modal
@@ -1129,6 +1189,7 @@ export default function App() {
           Nothing was placed. The rule engine found{" "}
           {formError?.issues.length === 1 ? "one reason" : `${formError?.issues.length ?? 0} reasons`}:
         </p>
+        {formError?.note ? <p className="form-note">{formError.note}</p> : null}
         <IssueList issues={formError?.issues ?? []} data={data} />
       </Modal>
 
@@ -1641,6 +1702,22 @@ export default function App() {
 
             <FreshStart
               data={data}
+              onReset={() => {
+                const result = planner.resetToShippedDefaults();
+                const parts: string[] = [];
+                if (result.staffReset) parts.push("14 shipped teachers back");
+                if (result.coursesRestored > 0 || result.coursesAdded > 0) {
+                  parts.push(
+                    `catalog restored${result.coursesAdded > 0 ? ` (+${result.coursesAdded} missing course${result.coursesAdded === 1 ? "" : "s"})` : ""}`,
+                  );
+                }
+                parts.push(`${result.pairs} default conflict pair${result.pairs === 1 ? "" : "s"} applied`);
+                const classes =
+                  result.classesDropped > 0
+                    ? ` ${result.classesDropped} class${result.classesDropped === 1 ? "" : "es"} that no longer match left the grid.`
+                    : "";
+                notify(`Reset to the shipped defaults: ${parts.join(", ")}.${classes}`, "success");
+              }}
               onClear={(picks: FreshPicks) => {
                 const before = defaultCounts(data);
                 const result = planner.resetDefaults(picks);
@@ -2413,10 +2490,13 @@ function StaffView({
   data,
   onEdit,
   onNew,
+  onQuickAssign,
 }: {
   data: PlannerData;
   onEdit: (teacher: Teacher) => void;
   onNew: () => void;
+  /** Open the dialog that ticks which qualified courses to add to the grid. */
+  onQuickAssign: (teacher: Teacher) => void;
 }) {
   const loads = useMemo(() => {
     const map = new Map<string, number>();
@@ -2477,16 +2557,26 @@ function StaffView({
                     </td>
                     <td>{teacher.department}</td>
                     <td>
-                      <div className="chips">
-                        {taught.length ? (
-                          taught.map((course) => (
-                            <span key={course.id} className={`mini-chip ${toneClass(course.color)}`}>
-                              {course.code}
-                            </span>
-                          ))
-                        ) : (
-                          <span className="empty-mini">none</span>
-                        )}
+                      <div className="qualified-cell">
+                        <div className="chips">
+                          {taught.length ? (
+                            taught.map((course) => (
+                              <span key={course.id} className={`mini-chip ${toneClass(course.color)}`}>
+                                {course.code}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="empty-mini">none</span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm qualified-add"
+                          onClick={() => onQuickAssign(teacher)}
+                          title={`Tick which of ${teacher.name}’s qualified courses to add to the grid`}
+                        >
+                          <ListPlus size={13} aria-hidden="true" /> Add to grid
+                        </button>
                       </div>
                     </td>
                     <td>

@@ -20,8 +20,11 @@ import {
   applyDefaultCourseAssignmentsData,
   applyDefaultStaffData,
   hasShippedCourseAssignments,
+  hasShippedStaffIds,
   isShippedStaffRoster,
 } from "../src/lib/demo";
+import { allowedPairEntries } from "../src/lib/allowed-pairs";
+import { resetToShippedData } from "../src/lib/reset";
 import { planStartup } from "../src/lib/startup";
 
 const require = createRequire(import.meta.url);
@@ -284,6 +287,47 @@ describe("shipped defaults helpers", () => {
     }
   });
 
+  test("the shipped chart applies to a shipped-id roster even after teachers are renamed", () => {
+    const school = createSchoolData();
+    const renamed = school.teachers.map((teacher, index) =>
+      index === 0 ? { ...teacher, name: "Mrs. Real Name" } : teacher,
+    );
+    expect(isShippedStaffRoster(renamed)).toBe(false);
+    expect(hasShippedStaffIds(renamed)).toBe(true);
+    expect(hasShippedStaffIds([...renamed, { ...renamed[0], id: "t-extra", name: "Extra" }])).toBe(true);
+    const replaced = school.teachers.map((teacher, index) =>
+      index === 0 ? { ...teacher, id: "t-someone-else" } : teacher,
+    );
+    expect(hasShippedStaffIds(replaced)).toBe(false);
+    expect(hasShippedStaffIds([])).toBe(false);
+  });
+
+  test("accepting the default course chart restores every catalog row, including the ones with no chart staff", () => {
+    const school = createSchoolData();
+    // A school that raised every course to one meeting and emptied all staff.
+    const blank = {
+      ...school,
+      courses: school.courses.map((course) => ({ ...course, staff: [], sections: 1 })),
+    };
+    const restored = applyDefaultCourseAssignmentsData(blank);
+    expect(hasShippedCourseAssignments(restored)).toBe(true);
+    const byCode = (list: typeof restored.courses, code: string) => list.find((course) => course.code === code)!;
+    // Catalog courses with nobody on the chart go back to zero meetings.
+    expect(byCode(restored.courses, "ADVARTS").sections).toBe(0);
+    expect(byCode(restored.courses, "ADVARTS").staff).toEqual([]);
+    // Charted courses get their teacher and meeting count again.
+    expect(byCode(restored.courses, "WOOD")).toMatchObject({ staff: ["t-shop"], sections: 4 });
+    expect(byCode(restored.courses, "GVFIN").staff.sort()).toEqual(["t-history", "t-sped"]);
+    for (const course of school.courses) {
+      const actual = byCode(restored.courses, course.code);
+      expect({ code: course.code, staff: [...actual.staff].sort(), sections: actual.sections }).toEqual({
+        code: course.code,
+        staff: [...course.staff].sort(),
+        sections: course.sections,
+      });
+    }
+  });
+
   test("a custom course with a missing teacher is kept but unlinked", () => {
     const school = createSchoolData();
     const customCourse = {
@@ -360,5 +404,140 @@ describe("upgrade from an old save", () => {
     const plan = planStartup(school, false);
     expect(plan.data).toBe(school);
     expect(plan.firstOpen).toBe(false);
+  });
+});
+
+
+describe("reset to the shipped defaults", () => {
+  function messedUpSchool() {
+    const school = createSchoolData();
+    const customCourse = {
+      ...school.courses[0],
+      id: "c-myschool",
+      code: "MINE",
+      name: "My Own Course",
+      staff: ["t-real-3"],
+      sections: 1,
+      conflicts: [],
+      allowedWith: [],
+    };
+    const data = {
+      ...school,
+      // A school of its own: different teacher ids, courses staffed to them,
+      // conflicts cleared, an allowance recorded, a course deleted, a custom course added.
+      teachers: school.teachers.map((teacher, index) => ({
+        ...teacher,
+        id: `t-real-${index}`,
+        name: `Teacher ${index + 1}`,
+      })),
+      courses: [
+        ...school.courses
+          .filter((course) => course.code !== "SPAN2")
+          .map((course, index) => ({
+            ...course,
+            staff: course.staff.length > 0 ? [`t-real-${index % 14}`] : [],
+            sections: course.sections > 0 ? 2 : 0,
+            name: course.name,
+            conflicts: [],
+            allowedWith: [],
+          })),
+        customCourse,
+      ],
+      placements: [
+        { id: "p-ok", courseId: "c-wood", teacherId: "t-real-0", periodId: "p1", section: 1 },
+        { id: "p-custom", courseId: "c-myschool", teacherId: "t-real-3", periodId: "p2", section: 1 },
+      ],
+      snapshots: [],
+      meta: {
+        ...school.meta,
+        conflictsCleared: true,
+        allowedPairs: [["ENG10", "HENG910"]] as [string, string][],
+      },
+    };
+    return data;
+  }
+
+  test("puts the 14 shipped teachers, the 88-course chart and the 181 conflict pairs back", () => {
+    const data = messedUpSchool();
+    expect(isShippedStaffRoster(data.teachers)).toBe(false);
+    expect(conflictPairs(data.courses)).toHaveLength(0);
+
+    const result = resetToShippedData(data);
+    const next = result.data;
+
+    expect(result.staffReset).toBe(true);
+    expect(isShippedStaffRoster(next.teachers)).toBe(true);
+    expect(next.teachers).toHaveLength(14);
+    // The deleted catalog course came back and the full chart is in place.
+    expect(result.coursesAdded).toBe(1);
+    expect(next.courses.some((course) => course.code === "SPAN2")).toBe(true);
+    expect(hasShippedCourseAssignments(next)).toBe(true);
+    const staffed = next.courses.filter((course) => course.staff.length > 0);
+    expect(staffed).toHaveLength(66);
+    expect(
+      next.courses.filter(
+        (course) => course.id !== "c-myschool" && course.sections > 0 && course.staff.length === 0,
+      ),
+    ).toEqual([]);
+    // Exactly the shipped conflict list, nothing left allowed.
+    expect(conflictPairs(next.courses)).toHaveLength(CONFIRMED_CONFLICT_PAIRS.length);
+    // The shipped allowed pairs are part of the defaults; in-app allowances are cleared.
+    expect(allowedPairEntries(next)).toHaveLength(14);
+    expect(next.meta.allowedPairs ?? []).toEqual([]);
+    expect(next.meta.conflictsCleared).toBe(false);
+    // Classes tied to people who are gone leave the grid; nothing invalid survives.
+    expect(result.classesDropped).toBe(2);
+    expect(next.placements).toEqual([]);
+    const roster = new Set(next.teachers.map((teacher) => teacher.id));
+    for (const placement of next.placements) {
+      const course = next.courses.find((item) => item.id === placement.courseId)!;
+      expect(roster.has(placement.teacherId)).toBe(true);
+      expect(course.staff).toContain(placement.teacherId);
+    }
+  });
+
+  test("the school's own courses stay, without staff who left the roster", () => {
+    const result = resetToShippedData(messedUpSchool());
+    const kept = result.data.courses.find((course) => course.id === "c-myschool");
+    expect(kept).toBeDefined();
+    expect(kept?.code).toBe("MINE");
+    expect(kept?.name).toBe("My Own Course");
+    expect(kept?.staff).toEqual([]);
+    expect(result.customKept).toBe(1);
+    // 88 catalog courses + the one the school added.
+    expect(result.data.courses).toHaveLength(89);
+  });
+
+  test("a matched catalog course keeps its id, so valid classes and links still point at it", () => {
+    const school = createSchoolData();
+    // Classes from the shipped timetable: the shipped staff and meetings are already right.
+    const result = resetToShippedData({
+      ...school,
+      meta: { ...school.meta, conflictsCleared: true },
+    });
+    expect(result.staffReset).toBe(false);
+    expect(result.classesDropped).toBe(0);
+    expect(result.data.placements).toHaveLength(school.placements.length);
+    expect(hasShippedCourseAssignments(result.data)).toBe(true);
+    expect(conflictPairs(result.data.courses)).toHaveLength(CONFIRMED_CONFLICT_PAIRS.length);
+  });
+
+  test("reset is idempotent and fixes a school left with shipped staff but no assignments", () => {
+    const school = createSchoolData();
+    const unstaffed = {
+      ...school,
+      courses: school.courses.map((course) => ({ ...course, staff: [], sections: 1, conflicts: [] })),
+      placements: [],
+    };
+    const once = resetToShippedData(unstaffed).data;
+    expect(hasShippedCourseAssignments(once)).toBe(true);
+    expect(once.courses.filter((course) => course.staff.length > 0)).toHaveLength(66);
+    const twice = resetToShippedData(once);
+    expect(twice.coursesRestored).toBe(CATALOG_SIZE);
+    expect(twice.coursesAdded).toBe(0);
+    expect(twice.classesDropped).toBe(0);
+    expect(twice.data.courses).toHaveLength(CATALOG_SIZE);
+    expect(hasShippedCourseAssignments(twice.data)).toBe(true);
+    expect(conflictPairs(twice.data.courses)).toHaveLength(CONFIRMED_CONFLICT_PAIRS.length);
   });
 });

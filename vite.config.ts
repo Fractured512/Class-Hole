@@ -3,7 +3,7 @@ import { defineConfig, lazyPlugins } from "vite-plus";
 
 // https://vite.dev/config/
 const builtAt = new Date().toISOString().slice(0, 16).replace("T", " ");
-const version = process.env.npm_package_version ?? "0.1.3";
+const version = process.env.npm_package_version ?? "0.1.4";
 const buildStamp = `v${version} · ${builtAt} UTC`;
 
 export default defineConfig({

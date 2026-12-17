@@ -380,17 +380,48 @@ export function CoursePicker({
   data: PlannerData;
   periodId: string;
   teacherId: string;
-  onPick: (course: Course) => void;
+  /** `overrideStaff` asks to add the teacher to the course's staff list as part of placing it. */
+  onPick: (course: Course, options?: { overrideStaff?: boolean }) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
+  /**
+   * The filter starts on: the common case is picking from the courses this
+   * teacher is qualified for. Unticking it lists the whole catalog; unqualified
+   * rows then need the override toggle (and its prompt) before they can be
+   * placed.
+   */
+  const [onlyQualified, setOnlyQualified] = useState(true);
+  const [allowOverride, setAllowOverride] = useState(false);
+  const [pendingOverride, setPendingOverride] = useState<Course | null>(null);
+  const [nudge, setNudge] = useState<string | null>(null);
   const teacher = data.teachers.find((item) => item.id === teacherId);
+  const teacherName = teacher?.name ?? "This teacher";
   const period = data.settings.periods.find((item) => item.id === periodId);
-  const eligible = data.courses.filter((course) => {
+  const qualifiedCount = data.courses.filter((course) => course.staff.includes(teacherId)).length;
+  const searched = data.courses.filter((course) => {
     if (!query.trim()) return true;
     const q = query.toLowerCase();
     return `${course.code} ${course.name} ${course.department}`.toLowerCase().includes(q);
   });
+  const visible = onlyQualified ? searched.filter((course) => course.staff.includes(teacherId)) : searched;
+  const hiddenByFilter = searched.length - visible.length;
+
+  const pick = (course: Course) => {
+    setNudge(null);
+    if (course.staff.includes(teacherId)) {
+      onPick(course);
+      return;
+    }
+    if (!allowOverride) {
+      setNudge(
+        `${teacherName} is not listed for ${course.code}. Turn on “Override qualification” to assign it anyway.`,
+      );
+      return;
+    }
+    setPendingOverride(course);
+  };
+
   return (
     <div className="picker">
       <div className="picker-head">
@@ -415,13 +446,107 @@ export function CoursePicker({
           aria-label="Search the catalog"
         />
       </label>
+      <div className="picker-toggles">
+        <label className="picker-toggle">
+          <input
+            type="checkbox"
+            checked={onlyQualified}
+            onChange={(event) => {
+              setOnlyQualified(event.target.checked);
+              if (event.target.checked) setAllowOverride(false);
+              setPendingOverride(null);
+              setNudge(null);
+            }}
+          />
+          <span>
+            <strong>Only qualified courses</strong>
+            <small>
+              {qualifiedCount} of {data.courses.length} courses list {teacherName} as staff
+            </small>
+          </span>
+        </label>
+        <label className="picker-toggle">
+          <input
+            type="checkbox"
+            checked={allowOverride}
+            onChange={(event) => {
+              setAllowOverride(event.target.checked);
+              // Overriding only has something to offer when the full catalog is
+              // listed, so ticking it lifts the qualified-only filter with it.
+              if (event.target.checked) setOnlyQualified(false);
+              setPendingOverride(null);
+              setNudge(null);
+            }}
+          />
+          <span>
+            <strong>Override qualification</strong>
+            <small>
+              Allow any course, not just {teacherName}’s qualified list, after a prompt
+            </small>
+          </span>
+        </label>
+      </div>
+
+      {pendingOverride ? (
+        <div className="picker-prompt" role="alertdialog" aria-label="Override qualification">
+          <p>
+            <strong>{teacherName}</strong> is not on the staff list for{" "}
+            <strong>
+              {pendingOverride.code} · {pendingOverride.name}
+            </strong>
+            .
+          </p>
+          <p className="picker-prompt-note">
+            Adding them puts {teacherName} on {pendingOverride.code}’s qualified staff list, then places the class in{" "}
+            {period?.label}. If another rule blocks the class, nothing changes.
+          </p>
+          <div className="picker-prompt-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                const course = pendingOverride;
+                setPendingOverride(null);
+                onPick(course, { overrideStaff: true });
+              }}
+            >
+              Add to staff and place {pendingOverride.code}
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => setPendingOverride(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {nudge && !pendingOverride ? (
+        <div className="picker-nudge" role="status">
+          <span>{nudge}</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              setAllowOverride(true);
+              setOnlyQualified(false);
+              setNudge(null);
+            }}
+          >
+            Turn on override
+          </button>
+        </div>
+      ) : null}
+
       <ul className="picker-list">
-        {eligible.map((course) => {
+        {visible.map((course) => {
           const staffOk = course.staff.includes(teacherId);
           const periodOk = course.periods.includes(periodId);
           return (
             <li key={course.id}>
-              <button type="button" className="picker-row" onClick={() => onPick(course)}>
+              <button
+                type="button"
+                className={`picker-row${staffOk ? "" : " is-unqualified"}`}
+                onClick={() => pick(course)}
+              >
                 <span className={`picker-chip ${toneClass(course.color)}`}>{course.code}</span>
                 <span className="picker-body">
                   <span className="picker-name">{course.name}</span>
@@ -432,16 +557,30 @@ export function CoursePicker({
                 </span>
                 <span className="picker-flags">
                   {periodOk ? <span className="tag good">Period ok</span> : <span className="tag danger">Not this period</span>}
-                  {staffOk ? <span className="tag good">Staff ok</span> : <span className="tag danger">Not this teacher</span>}
+                  {staffOk ? (
+                    <span className="tag good">Qualified</span>
+                  ) : (
+                    <span className="tag danger">Not this teacher</span>
+                  )}
                 </span>
               </button>
             </li>
           );
         })}
-        {eligible.length === 0 ? <li className="picker-empty">No course matches that search.</li> : null}
+        {visible.length === 0 ? (
+          <li className="picker-empty">
+            {data.courses.length === 0
+              ? "The course catalog is empty. Add a course on the Classes tab first."
+              : hiddenByFilter > 0
+                ? `No qualified course matches that search. ${hiddenByFilter} other course${hiddenByFilter === 1 ? " is" : "s are"} hidden by the “Only qualified courses” filter.`
+                : "No course matches that search."}
+          </li>
+        ) : null}
       </ul>
       <p className="picker-foot">
-        Rules are checked when you place the course. A blocked placement explains which course caused it.
+        Showing {visible.length} of {data.courses.length} course{data.courses.length === 1 ? "" : "s"}
+        {onlyQualified ? ` · only ${teacherName}’s qualified courses` : ""}. Rules are checked when you place the
+        course. A blocked placement explains which course caused it.
       </p>
     </div>
   );
